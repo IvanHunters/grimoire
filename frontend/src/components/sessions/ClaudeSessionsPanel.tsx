@@ -439,16 +439,30 @@ export function ClaudeSessionsPanel({
     if (ca !== cb) return cb - ca
     return a.id < b.id ? -1 : 1
   }
+  // NEEDS-YOU and READY are the two tiers the user actually works off,
+  // so they rank by the most recent touch instead of by creation date:
+  // a long-lived session that just blocked on a question, or just
+  // finished a turn, belongs above a younger one that has been sitting
+  // untouched. lastActivity can lag behind createdAt on a freshly
+  // spawned session that never reported activity, hence the max().
+  const recency = (s: ClaudeSession) => Math.max(ts(s.lastActivity), ts(s.createdAt))
+  const byRecentDesc = (a: ClaudeSession, b: ClaudeSession) => {
+    const ra = recency(a)
+    const rb = recency(b)
+    if (ra !== rb) return rb - ra
+    return a.id < b.id ? -1 : 1
+  }
   // Priority tiers (top → bottom in sidebar):
   //   1. NEEDS YOU — blocked / awaiting user input
   //   2. WORKING   — tempo=active, claude is generating
   //   3. READY     — done/running/working but idle (no active turn)
   //   4. OTHER     — failed / stopped / unknown-but-set status
   //   5. NO-STATUS — manual drag-order preserved + tail of newcomers
-  // Within each status tier, newest-created first.
-  const tierNeedsYou = sessions.filter(needsYou).sort(byCreatedDesc)
+  // Within each status tier, newest first — NEEDS YOU and READY by last
+  // activity, the rest by creation date.
+  const tierNeedsYou = sessions.filter(needsYou).sort(byRecentDesc)
   const tierWorking = sessions.filter(isWorking).sort(byCreatedDesc)
-  const tierReady = sessions.filter(isReady).sort(byCreatedDesc)
+  const tierReady = sessions.filter(isReady).sort(byRecentDesc)
   const tierOther = sessions.filter(hasStatus).sort(byCreatedDesc)
   const tierNoStatus = sessions.filter(
     (s) => !needsYou(s) && !isWorking(s) && !isReady(s) && !hasStatus(s),
@@ -547,6 +561,12 @@ export function ClaudeSessionsPanel({
   // merely mentions the term in its transcript (a weak content hit) sinks
   // below — within each group, newest first.
   const isNameMatch = (s: ClaudeSession) => q.length >= 1 && (s.name || '').toLowerCase().includes(q)
+  // The "ждёт"/"готово" buttons narrow the list to a single tier, so the
+  // tier's own ranking applies here too: most recently touched on top.
+  // Any other filter (all/working, with or without a query) keeps the
+  // creation-date ranking.
+  const filteredComparator =
+    statusFilter === 'needs' || statusFilter === 'ready' ? byRecentDesc : byCreatedDesc
   const visibleSessions = filterActive
     ? pool
         .filter((s) => matchesStatus(s) && matchesText(s))
@@ -555,7 +575,7 @@ export function ClaudeSessionsPanel({
             const rank = (isNameMatch(a) ? 0 : 1) - (isNameMatch(b) ? 0 : 1)
             if (rank !== 0) return rank
           }
-          return byCreatedDesc(a, b)
+          return filteredComparator(a, b)
         })
     : orderedSessions
 
