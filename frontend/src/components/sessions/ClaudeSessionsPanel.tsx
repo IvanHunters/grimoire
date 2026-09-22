@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Terminal, ChevronDown, ChevronUp, Settings2, Folder, FolderOpen, ChevronLeft, X } from 'lucide-react'
+import { Terminal, ChevronDown, ChevronUp, Settings2, Folder, X } from 'lucide-react'
 import ContextMenu, { type ContextMenuItem } from '../common/ContextMenu'
 import { sessionsAPI, type SessionListItem, type StoredSession } from '../../api/sessions'
 import { sessionFoldersAPI, type SessionFolder } from '../../api/sessionFolders'
@@ -952,10 +952,11 @@ export function ClaudeSessionsPanel({
           </div>
         </div>
 
-        {/* Filter: text (name + content) and status tier. Hidden while
-            drilled into a folder — in there the folder IS the filter and
-            the session's status is deliberately not part of the choice. */}
-        {!collapsed && !activeFolder && (
+        {/* Filter: text (name + content), status tier, folders. Status
+            and folder are mutually exclusive — picking one clears the
+            other — so the highlighted chip always names what you are
+            looking at, with no second header to read. */}
+        {!collapsed && (
           <div className="px-2 pb-1.5 space-y-1.5">
             <input
               value={query}
@@ -972,7 +973,7 @@ export function ClaudeSessionsPanel({
               ] as const).map(([key, label]) => (
                 <button
                   key={key}
-                  onClick={() => setStatusFilter(key)}
+                  onClick={() => { setStatusFilter(key); setActiveFolderId(null) }}
                   className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
                     statusFilter === key
                       ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
@@ -991,16 +992,22 @@ export function ClaudeSessionsPanel({
                 return (
                   <button
                     key={folder.id}
-                    onClick={() => setActiveFolderId(folder.id)}
+                    onClick={() => {
+                      const leaving = activeFolderId === folder.id
+                      setActiveFolderId(leaving ? null : folder.id)
+                      if (!leaving) setStatusFilter('all')
+                    }}
                     onContextMenu={(e) => handleFolderContextMenu(e, folder)}
                     onDragOver={(e) => handleFolderDragOver(e, folder.id)}
                     onDragLeave={() => setDragOverFolderId((cur) => (cur === folder.id ? null : cur))}
                     onDrop={(e) => handleFolderDrop(e, folder.id)}
-                    title={`${folder.name} — ${count} сессий. Клик: открыть. Перетащите сюда сессию, чтобы положить её в папку.`}
+                    title={`${folder.name} — ${count} сессий. Клик: показать только её (ещё раз — назад ко всем). Перетащите сюда сессию, чтобы положить её в папку.`}
                     className={`flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
                       dragOverFolderId === folder.id
                         ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/50'
-                        : 'text-slate-500 border-white/[0.06] hover:text-slate-300 hover:border-white/[0.12]'
+                        : activeFolderId === folder.id
+                          ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                          : 'text-slate-500 border-white/[0.06] hover:text-slate-300 hover:border-white/[0.12]'
                     }`}
                   >
                     <Folder className="w-2.5 h-2.5" />
@@ -1017,25 +1024,6 @@ export function ClaudeSessionsPanel({
                 +
               </button>
             </div>
-          </div>
-        )}
-
-        {/* Folder header — shown instead of the filters while drilled in. */}
-        {!collapsed && activeFolder && (
-          <div className="px-2 pb-1.5 flex items-center gap-1.5">
-            <button
-              onClick={() => setActiveFolderId(null)}
-              title="Назад ко всем сессиям"
-              className="flex items-center gap-0.5 text-[10px] font-mono text-slate-500 hover:text-purple-400 transition-colors"
-            >
-              <ChevronLeft className="w-3 h-3" />
-              все
-            </button>
-            <FolderOpen className="w-3 h-3 text-purple-400 flex-shrink-0" />
-            <span className="text-[11px] font-mono text-purple-300 truncate flex-1" title={activeFolder.name}>
-              {activeFolder.name}
-            </span>
-            <span className="text-[10px] font-mono text-slate-700">{folderSessions.length}</span>
           </div>
         )}
 
