@@ -75,11 +75,17 @@ function Header({ onNoteSelect, previewRef, onToggleMobileSidebar, onCloseMobile
     // window event — keeps state private to Header without lifting it
     // up to a shared parent or context.
     const openHandler = () => setSessionsModalOpen(true)
+    // The sidebar starts sessions too (e.g. "new session in this
+    // folder"); it adds the tab itself and asks here for the panel to be
+    // shown, so the new session is on screen instead of only existing.
+    const openTerminal = () => setGlobalTerminalOpen(true)
     window.addEventListener('keydown', handler)
     window.addEventListener('open-sessions-modal', openHandler)
+    window.addEventListener('open-global-terminal', openTerminal)
     return () => {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('open-sessions-modal', openHandler)
+      window.removeEventListener('open-global-terminal', openTerminal)
     }
   }, [])
 

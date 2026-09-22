@@ -57,6 +57,16 @@ const LS_FOLDERS_COLLAPSED = 'session-folders-collapsed'
  */
 type PanelSession = ClaudeSession & { missing?: boolean }
 
+/**
+ * Mints the id for a new quick terminal, in the same `global-<rand>`
+ * shape GlobalTerminalPanel uses for the tabs it creates itself — the
+ * sidebar and the panel have to agree on it, because the sidebar files
+ * the session under this id before the panel opens a PTY for it.
+ */
+function newQuickTerminalId(): string {
+  return `global-${Math.random().toString(36).slice(2, 8)}`
+}
+
 export function ClaudeSessionsPanel({
   isMobile,
   activeSessionId,
@@ -277,6 +287,52 @@ export function ClaudeSessionsPanel({
     }
   }
 
+  // Start a fresh session already filed in a folder. A quick terminal is
+  // just a `global-*` id the terminal panel opens a PTY for, so the id is
+  // minted here, named and filed BEFORE the tab exists: by the time the
+  // worker comes up it already belongs to the folder, with no window in
+  // which a new session sits unfiled and has to be dragged in by hand.
+  const createSessionInFolder = async (folder: SessionFolder) => {
+    const raw = window.prompt(`Название сессии в папке «${folder.name}»:`)
+    if (raw == null) return
+    const name = raw.trim()
+    if (!name) return
+
+    const sessionId = newQuickTerminalId()
+    try {
+      // Name first: the rename endpoint upserts, so the name is waiting
+      // for the worker rather than racing it.
+      await sessionsAPI.renameSession(sessionId, name)
+      await sessionFoldersAPI.assign(folder.id, sessionId, name)
+      setFolderMembers((prev) => ({
+        ...prev,
+        [sessionId]: { sessionId, folderId: folder.id, name, addedAt: new Date().toISOString() },
+      }))
+    } catch (err) {
+      console.error('failed to create session in folder', err)
+      alert('Не удалось создать сессию в папке')
+      return
+    }
+
+    // Hand the tab to the terminal panel the same way the sidebar
+    // already removes one: through its localStorage list plus the
+    // changed event it listens to.
+    try {
+      const rawTabs = localStorage.getItem('global-terminal-tabs')
+      const tabs = rawTabs ? (JSON.parse(rawTabs) as Array<{ sessionId: string; label: string }>) : []
+      tabs.push({ sessionId, label: name })
+      localStorage.setItem('global-terminal-tabs', JSON.stringify(tabs))
+      window.dispatchEvent(new CustomEvent('global-terminal-tabs-changed'))
+    } catch (err) {
+      console.error('failed to add the terminal tab', err)
+    }
+    // Open the terminal panel on the new tab. Without this the session
+    // exists and is filed, but nothing is on screen and it reads as if
+    // the click did nothing.
+    window.dispatchEvent(new CustomEvent('open-global-terminal', { detail: { sessionId } }))
+    if (isMobile) onMobileClose?.()
+  }
+
   const toggleFolderCollapsed = (folderId: string) => {
     setCollapsedFolders((prev) => {
       const next = new Set(prev)
@@ -490,6 +546,7 @@ export function ClaudeSessionsPanel({
       x: e.clientX,
       y: e.clientY,
       items: [
+        { text: 'Новая сессия здесь', icon: 'plus', action: () => createSessionInFolder(folder) },
         { text: 'Открыть папку', icon: 'folder-open', action: () => setActiveFolderId(folder.id) },
         { text: 'Переименовать', icon: 'edit', action: () => renameFolder(folder) },
         { text: 'Удалить папку', icon: 'trash', danger: true, action: () => deleteFolder(folder) },
@@ -1096,6 +1153,18 @@ export function ClaudeSessionsPanel({
               >
                 +
               </button>
+              {/* Inside a folder the common next action is "start
+                  something here", so it gets its own button rather than
+                  hiding under a right-click. */}
+              {activeFolder && (
+                <button
+                  onClick={() => createSessionInFolder(activeFolder)}
+                  title={`Новая сессия в папке «${activeFolder.name}»`}
+                  className="text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-cyan-500/70 border-cyan-500/20 hover:text-cyan-300 hover:border-cyan-500/40"
+                >
+                  + сессия
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1136,6 +1205,13 @@ export function ClaudeSessionsPanel({
                         </span>
                         <span className="text-[10px] font-mono text-slate-700">{row.count}</span>
                         <button
+                          onClick={(e) => { e.stopPropagation(); createSessionInFolder(row.folder) }}
+                          title="Новая сессия в этой папке"
+                          className="opacity-0 group-hover/folder:opacity-100 transition-opacity text-[11px] font-mono text-slate-600 hover:text-cyan-400 px-1"
+                        >
+                          +
+                        </button>
+                        <button
                           onClick={(e) => { e.stopPropagation(); setActiveFolderId(row.folder.id) }}
                           title="Открыть только эту папку"
                           className="opacity-0 group-hover/folder:opacity-100 transition-opacity text-[9px] font-mono text-slate-600 hover:text-purple-400 px-1"
@@ -1169,10 +1245,18 @@ export function ClaudeSessionsPanel({
                   const taskId = session.id.startsWith('note-task-')
                     ? session.id.slice('note-task-'.length)
                     : null
+                  const filedAs = folderMembers[session.id]?.name
                   if (taskId && taskTitles[taskId]) {
                     sessionName = taskTitles[taskId]
                   } else if (session.name && session.name !== 'Terminal Session' && session.name !== '(unnamed)') {
                     sessionName = session.name
+                  } else if (filedAs && filedAs !== session.id) {
+                    // The session carries no name of its own, but the
+                    // user typed one when filing it (that is the whole
+                    // point of "new session in this folder"). Preferring
+                    // the generic "Quick Terminal" over their words is
+                    // throwing away the only name anyone chose.
+                    sessionName = filedAs
                   } else if (session.id.startsWith('note-task-')) {
                     sessionName = 'Task Session'
                   } else if (session.id.startsWith('global-')) {

@@ -129,8 +129,27 @@ export default function GlobalTerminalPanel({ visible, onClose, onMobileSidebarC
       setTabs(fresh)
       setActiveIdx(idx => Math.min(idx, Math.max(0, fresh.length - 1)))
     }
+    // Someone else (the sidebar's "new session in this folder") added a
+    // tab and wants it on screen. Read the list straight from storage
+    // rather than from `tabs`: the changed-event above sets state, and
+    // that state is not visible yet when both events fire back to back,
+    // so trusting it here would select the wrong tab — or none, leaving
+    // a session that never gets a PTY and so never actually starts.
+    const focusHandler = (e: Event) => {
+      const wanted = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId
+      if (!wanted) return
+      const fresh = loadTabs()
+      const idx = fresh.findIndex(t => t.sessionId === wanted)
+      if (idx === -1) return
+      setTabs(fresh)
+      setActiveIdx(idx)
+    }
     window.addEventListener('global-terminal-tabs-changed', handler)
-    return () => window.removeEventListener('global-terminal-tabs-changed', handler)
+    window.addEventListener('open-global-terminal', focusHandler)
+    return () => {
+      window.removeEventListener('global-terminal-tabs-changed', handler)
+      window.removeEventListener('open-global-terminal', focusHandler)
+    }
   }, [])
 
   // Reconcile tabs against real per-session liveness — once on mount,
@@ -520,6 +539,12 @@ export default function GlobalTerminalPanel({ visible, onClose, onMobileSidebarC
             }}
             key={`${tabs[activeIdx].sessionId}-${tabs[activeIdx].sessionKey}`}
             sessionId={tabs[activeIdx].sessionId}
+            // Only a label the user actually chose is worth naming the
+            // worker after — the auto "terminal N" ones would replace
+            // the backend's own default with something no more useful.
+            // A session started from a folder arrives here already
+            // labelled, and that name is the whole point of it.
+            sessionName={/^terminal \d+$/.test(tabs[activeIdx].label) ? undefined : tabs[activeIdx].label}
             dangerousMode={true}
             onFocus={onMobileSidebarClose}
             onReady={() => {
