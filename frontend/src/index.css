@@ -1264,7 +1264,13 @@ mark {
   position: absolute;
   left: 100%;
   top: 0;
-  margin-left: 4px;
+  /* Flush against the parent item, NOT offset by a margin. The submenu
+     is only open while the parent is :hover, so any gap between them is
+     dead space that closes the menu the moment the pointer enters it —
+     the submenu was unreachable unless you crossed the 4px fast enough
+     to beat the re-render. The padding below keeps the visual breathing
+     room the margin was there for. */
+  margin-left: 0;
   background: white;
   border: 1px solid #d1d5db;
   border-radius: 8px;
