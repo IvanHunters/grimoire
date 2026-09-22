@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 
@@ -97,8 +98,13 @@ func testDB(t *testing.T) *mongo.Database {
 	}
 	// One database per test so parallel-safe and leak-free: a leftover
 	// folder from a neighbouring test would silently change the counts
-	// these tests assert on.
-	db := client.Database("md_editor_folders_test_" + strings.ReplaceAll(t.Name(), "/", "_"))
+	// these tests assert on. Mongo caps a database name at 63 bytes, so
+	// the test name is truncated rather than passed through whole.
+	name := "mdfolders_" + strings.ReplaceAll(t.Name(), "/", "_")
+	if len(name) > 60 {
+		name = name[:60]
+	}
+	db := client.Database(name)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := db.Drop(ctx); err != nil {
@@ -150,9 +156,15 @@ func listFolders(t *testing.T, h *Handler) sessionFoldersResponse {
 	return out
 }
 
-// assignRequest builds the PUT that drops a session into a folder.
+// assignRequest builds the PUT that drops a session into a folder,
+// carrying the name snapshot the sidebar sends along.
 func assignRequest(folderID, sessionID string) *http.Request {
-	req := httptest.NewRequest(http.MethodPut, "/api/session-folders/"+folderID+"/sessions/"+sessionID, nil)
+	return assignRequestNamed(folderID, sessionID, "session "+sessionID)
+}
+
+func assignRequestNamed(folderID, sessionID, name string) *http.Request {
+	body := strings.NewReader(`{"name":` + strconv.Quote(name) + `,"cwd":"/tmp/work"}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/session-folders/"+folderID+"/sessions/"+sessionID, body)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", folderID)
 	rctx.URLParams.Add("sessionId", sessionID)
@@ -216,7 +228,7 @@ func TestAssignSessionMovesItBetweenFolders(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("assign to A status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
-	if got := listFolders(t, h).Members[sid]; got != a.ID {
+	if got := listFolders(t, h).Members[sid].FolderID; got != a.ID {
 		t.Fatalf("after assigning to A, member folder = %q, want %q", got, a.ID)
 	}
 
@@ -226,7 +238,7 @@ func TestAssignSessionMovesItBetweenFolders(t *testing.T) {
 		t.Fatalf("assign to B status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
 	members := listFolders(t, h).Members
-	if got := members[sid]; got != b.ID {
+	if got := members[sid].FolderID; got != b.ID {
 		t.Fatalf("after moving to B, member folder = %q, want %q", got, b.ID)
 	}
 	if len(members) != 1 {
@@ -324,7 +336,7 @@ func TestDeleteFolderDropsItsMemberships(t *testing.T) {
 	if _, still := got.Members[doomed]; still {
 		t.Fatalf("membership of the deleted folder survived: %v", got.Members)
 	}
-	if got.Members[kept] != b.ID {
+	if got.Members[kept].FolderID != b.ID {
 		t.Fatalf("unrelated membership was disturbed: %v", got.Members)
 	}
 }
@@ -378,7 +390,156 @@ func TestAssignRouteCarriesBothParams(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("assign via router status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
 	}
-	if got := listFolders(t, h).Members["global-xyz"]; got != folder.ID {
+	if got := listFolders(t, h).Members["global-xyz"].FolderID; got != folder.ID {
 		t.Fatalf("member folder = %q, want %q", got, folder.ID)
+	}
+}
+
+// A session that is killed before it ever writes a transcript vanishes
+// from every listing the sidebar can reach — live, by-project and the
+// archive shelf alike — so the folder it was filed into has nothing left
+// to draw a row from. The membership therefore carries the name the
+// session had when it was filed, captured while it definitely existed.
+func TestMembershipKeepsTheNameSnapshot(t *testing.T) {
+	h := folderHandler(t)
+	folder := postFolder(t, h, "Work")
+	const sid = "1244aa08-4fb6-4d68-beb6-b5e971c94e0e"
+
+	rec := httptest.NewRecorder()
+	h.AssignSessionFolder(rec, assignRequestNamed(folder.ID, sid, "pr #3800 review cozystack"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("assign status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	member := listFolders(t, h).Members[sid]
+	if member.FolderID != folder.ID {
+		t.Fatalf("folder id = %q, want %q", member.FolderID, folder.ID)
+	}
+	if member.Name != "pr #3800 review cozystack" {
+		t.Fatalf("name = %q, want the snapshot taken at filing time", member.Name)
+	}
+	if member.Cwd != "/tmp/work" {
+		t.Fatalf("cwd = %q, want /tmp/work", member.Cwd)
+	}
+}
+
+// Re-filing a session must not blank a name that was captured earlier:
+// the sidebar can only send a name for a session it can still see, and
+// a move done from a stale row would otherwise erase the one record of
+// what the session was called.
+func TestReassignKeepsAnEarlierNameWhenNoneIsSent(t *testing.T) {
+	h := folderHandler(t)
+	a := postFolder(t, h, "A")
+	b := postFolder(t, h, "B")
+	const sid = "global-named"
+
+	rec := httptest.NewRecorder()
+	h.AssignSessionFolder(rec, assignRequestNamed(a.ID, sid, "the real name"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first assign status = %d", rec.Code)
+	}
+
+	// Second assign sends no body at all.
+	req := httptest.NewRequest(http.MethodPut, "/api/session-folders/"+b.ID+"/sessions/"+sid, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", b.ID)
+	rctx.URLParams.Add("sessionId", sid)
+	rec = httptest.NewRecorder()
+	h.AssignSessionFolder(rec, req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second assign status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+
+	member := listFolders(t, h).Members[sid]
+	if member.FolderID != b.ID {
+		t.Fatalf("folder id = %q, want %q", member.FolderID, b.ID)
+	}
+	if member.Name != "the real name" {
+		t.Fatalf("name = %q, want the earlier snapshot to survive", member.Name)
+	}
+}
+
+// Memberships written before names were snapshotted carry no name, and
+// their session may already be unreachable through every listing. The
+// backend still holds one authoritative record of the name — the
+// sessions collection — so the listing fills the gap from there rather
+// than leaving the sidebar to render a bare uuid.
+func TestListFillsMissingNamesFromTheSessionsCollection(t *testing.T) {
+	h := folderHandler(t)
+	folder := postFolder(t, h, "Work")
+	const sid = "1244aa08-4fb6-4d68-beb6-b5e971c94e0e"
+
+	// A membership as older builds wrote it: folder only, no name.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := h.db.Collection("session_folder_members").InsertOne(ctx, bson.M{
+		"_id": sid, "folder_id": folder.ID, "added_at": time.Now(),
+	}); err != nil {
+		t.Fatalf("seed membership: %v", err)
+	}
+	if _, err := h.db.Collection("sessions").InsertOne(ctx, bson.M{
+		"_id": sid, "name": "pr #3800 review cozystack", "working_dir": "/Users/ivan/magnit-tech",
+	}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+
+	member := listFolders(t, h).Members[sid]
+	if member.Name != "pr #3800 review cozystack" {
+		t.Fatalf("name = %q, want it filled in from the sessions collection", member.Name)
+	}
+	if member.Cwd != "/Users/ivan/magnit-tech" {
+		t.Fatalf("cwd = %q, want it filled in too", member.Cwd)
+	}
+}
+
+// "Kill Session" must never reach the delete route. The two differ by
+// one query parameter on the same verb — `?transcript=true` moves the
+// JSONL to trash — and a stop action that shares a path with a destroy
+// action is one typo away from destroying history. KillSession has no
+// such parameter to get wrong.
+func TestKillSessionRouteIsSeparateFromDelete(t *testing.T) {
+	h := testHandler()
+
+	r := chi.NewRouter()
+	RegisterSessionKillRoute(r, h)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/sessions/global-abc/kill", nil))
+	if rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
+		t.Fatalf("kill status = %d, want 200/204 (body %s)", rec.Code, rec.Body.String())
+	}
+
+	// The kill handler must not accept the transcript-dropping switch.
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/sessions/global-abc/kill?transcript=true", nil))
+	if rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
+		t.Fatalf("kill with a stray param status = %d, want it ignored", rec.Code)
+	}
+}
+
+// The sidebar falls back to a shortened id when it has no name to show.
+// If such a row is re-filed, that placeholder must not be written over
+// a real name captured earlier — it looks like a name but carries no
+// information, and it would make the loss permanent.
+func TestSnapshotIgnoresAnIdShapedName(t *testing.T) {
+	h := folderHandler(t)
+	folder := postFolder(t, h, "Work")
+	const sid = "1244aa08-4fb6-4d68-beb6-b5e971c94e0e"
+
+	rec := httptest.NewRecorder()
+	h.AssignSessionFolder(rec, assignRequestNamed(folder.ID, sid, "pr #3800 review cozystack"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first assign status = %d", rec.Code)
+	}
+
+	for _, placeholder := range []string{sid, sid[:8]} {
+		rec = httptest.NewRecorder()
+		h.AssignSessionFolder(rec, assignRequestNamed(folder.ID, sid, placeholder))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("re-assign with %q status = %d", placeholder, rec.Code)
+		}
+		if got := listFolders(t, h).Members[sid].Name; got != "pr #3800 review cozystack" {
+			t.Fatalf("after re-filing with %q the name became %q, want the real name kept", placeholder, got)
+		}
 	}
 }

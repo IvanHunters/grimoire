@@ -10,13 +10,25 @@ export interface SessionFolder {
   createdAt: string
 }
 
+// One session's place in a folder. `name` and `cwd` are a snapshot taken
+// when the session was filed: a session killed before it wrote a
+// transcript leaves every listing the sidebar can read, and then this is
+// the only remaining record of what the user put in the folder.
+export interface SessionFolderMember {
+  sessionId: string
+  folderId: string
+  name?: string
+  cwd?: string
+  addedAt: string
+}
+
 // The sidebar needs both halves on every load — the folders to draw the
 // chips and sections, and the membership map to place each session — so
 // the backend returns them together.
 export interface SessionFoldersSnapshot {
   folders: SessionFolder[]
-  /** session id → folder id. A session appears in at most one folder. */
-  members: Record<string, string>
+  /** session id → membership. A session appears in at most one folder. */
+  members: Record<string, SessionFolderMember>
 }
 
 export const sessionFoldersAPI = {
@@ -42,10 +54,15 @@ export const sessionFoldersAPI = {
     await apiClient.delete(`/session-folders/${encodeURIComponent(folderId)}`)
   },
 
-  /** Pins a session to a folder, moving it out of any folder it was in. */
-  async assign(folderId: string, sessionId: string): Promise<void> {
+  /**
+   * Pins a session to a folder, moving it out of any folder it was in.
+   * Pass the name and cwd shown in the sidebar: they are stored with the
+   * membership so the row survives the session itself disappearing.
+   */
+  async assign(folderId: string, sessionId: string, name?: string, cwd?: string): Promise<void> {
     await apiClient.put(
       `/session-folders/${encodeURIComponent(folderId)}/sessions/${encodeURIComponent(sessionId)}`,
+      { name: name ?? '', cwd: cwd ?? '' },
     )
   },
 

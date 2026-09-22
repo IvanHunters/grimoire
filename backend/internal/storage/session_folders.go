@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,10 +42,10 @@ func (s *MongoStorage) ListSessionFolders(ctx context.Context) ([]*models.Sessio
 	return folders, nil
 }
 
-// ListSessionFolderMembers returns the session-id → folder-id map. The
+// ListSessionFolderMembers returns the session-id → membership map. The
 // sidebar needs the whole map on every load anyway (it groups the list
 // client-side), so this is one round trip rather than one per folder.
-func (s *MongoStorage) ListSessionFolderMembers(ctx context.Context) (map[string]string, error) {
+func (s *MongoStorage) ListSessionFolderMembers(ctx context.Context) (map[string]models.SessionFolderMember, error) {
 	cursor, err := s.db.Collection(sessionFolderMembersCollection).Find(ctx, bson.M{})
 	if err != nil {
 		return nil, fmt.Errorf("list session folder members: %w", err)
@@ -55,11 +56,59 @@ func (s *MongoStorage) ListSessionFolderMembers(ctx context.Context) (map[string
 	if err := cursor.All(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("decode session folder members: %w", err)
 	}
-	members := make(map[string]string, len(rows))
+	members := make(map[string]models.SessionFolderMember, len(rows))
+	missing := make([]string, 0, len(rows))
 	for _, r := range rows {
-		members[r.SessionID] = r.FolderID
+		members[r.SessionID] = r
+		if r.Name == "" {
+			missing = append(missing, r.SessionID)
+		}
+	}
+	// Memberships written before the snapshot existed carry no name, and
+	// their session may already be unreachable through every listing the
+	// sidebar can read. The sessions collection is the one authoritative
+	// record left, so fill the gaps from it rather than let the sidebar
+	// render a bare uuid. A session absent from there too keeps an empty
+	// name and the caller falls back to the id.
+	if len(missing) > 0 {
+		if err := s.fillMemberNames(ctx, members, missing); err != nil {
+			return nil, err
+		}
 	}
 	return members, nil
+}
+
+// fillMemberNames copies name and working dir from the sessions
+// collection into the memberships that lack them.
+func (s *MongoStorage) fillMemberNames(ctx context.Context, members map[string]models.SessionFolderMember, ids []string) error {
+	cursor, err := s.db.Collection("sessions").Find(ctx, bson.M{"_id": bson.M{"$in": ids}})
+	if err != nil {
+		return fmt.Errorf("look up names for folder members: %w", err)
+	}
+	defer cursor.Close(ctx)
+
+	var known []struct {
+		ID         string `bson:"_id"`
+		Name       string `bson:"name"`
+		WorkingDir string `bson:"working_dir"`
+	}
+	if err := cursor.All(ctx, &known); err != nil {
+		return fmt.Errorf("decode names for folder members: %w", err)
+	}
+	for _, k := range known {
+		member, ok := members[k.ID]
+		if !ok {
+			continue
+		}
+		if member.Name == "" {
+			member.Name = k.Name
+		}
+		if member.Cwd == "" {
+			member.Cwd = k.WorkingDir
+		}
+		members[k.ID] = member
+	}
+	return nil
 }
 
 // CreateSessionFolder stores a new folder at the end of the order.
@@ -126,8 +175,11 @@ func (s *MongoStorage) DeleteSessionFolder(ctx context.Context, folderID string)
 }
 
 // AssignSessionFolder pins a session to a folder, replacing whatever
-// folder it was in before (the session id is the document key).
-func (s *MongoStorage) AssignSessionFolder(ctx context.Context, sessionID, folderID string) error {
+// folder it was in before (the session id is the document key). An empty
+// name or cwd leaves whatever snapshot is already stored alone: a caller
+// that cannot see the session any more has no name to offer, and must
+// not be able to erase the one that was captured while it could.
+func (s *MongoStorage) AssignSessionFolder(ctx context.Context, sessionID, folderID, name, cwd string) error {
 	count, err := s.db.Collection(sessionFoldersCollection).CountDocuments(ctx, bson.M{"_id": folderID})
 	if err != nil {
 		return fmt.Errorf("check folder %s: %w", folderID, err)
@@ -136,9 +188,23 @@ func (s *MongoStorage) AssignSessionFolder(ctx context.Context, sessionID, folde
 		return ErrSessionFolderNotFound
 	}
 
-	member := models.SessionFolderMember{SessionID: sessionID, FolderID: folderID, AddedAt: time.Now()}
-	_, err = s.db.Collection(sessionFolderMembersCollection).ReplaceOne(
-		ctx, bson.M{"_id": sessionID}, member, options.Replace().SetUpsert(true))
+	set := bson.M{"folder_id": folderID}
+	// A name that is just the session id (or its short prefix) is the
+	// sidebar's fallback for a row it cannot describe, not a name. Taking
+	// it would overwrite a real one captured earlier and make the loss
+	// permanent, so it is treated the same as sending nothing.
+	if name != "" && name != sessionID && !strings.HasPrefix(sessionID, name) {
+		set["name"] = name
+	}
+	if cwd != "" {
+		set["cwd"] = cwd
+	}
+	_, err = s.db.Collection(sessionFolderMembersCollection).UpdateOne(
+		ctx,
+		bson.M{"_id": sessionID},
+		bson.M{"$set": set, "$setOnInsert": bson.M{"added_at": time.Now()}},
+		options.Update().SetUpsert(true),
+	)
 	if err != nil {
 		return fmt.Errorf("assign session %s to folder %s: %w", sessionID, folderID, err)
 	}

@@ -24,8 +24,8 @@ const maxFolderNameRunes = 40
 // folders themselves plus the session-id → folder-id map, so it can both
 // draw the chips and group the list without a second round trip.
 type sessionFoldersResponse struct {
-	Folders []*models.SessionFolder `json:"folders"`
-	Members map[string]string       `json:"members"`
+	Folders []*models.SessionFolder               `json:"folders"`
+	Members map[string]models.SessionFolderMember `json:"members"`
 }
 
 // normalizeFolderName trims a user-typed name and flattens any internal
@@ -172,7 +172,18 @@ func (h *Handler) AssignSessionFolder(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := folderCtx(r)
 	defer cancel()
 
-	err := h.folderStore().AssignSessionFolder(ctx, sessionID, folderID)
+	// The name snapshot is optional: an older client, or a re-file done
+	// from a row whose session is already gone, simply sends nothing and
+	// the stored snapshot is left as it is.
+	var body struct {
+		Name string `json:"name"`
+		Cwd  string `json:"cwd"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+
+	err := h.folderStore().AssignSessionFolder(ctx, sessionID, folderID, body.Name, body.Cwd)
 	if errors.Is(err, storage.ErrSessionFolderNotFound) {
 		http.Error(w, "folder not found", http.StatusNotFound)
 		return
@@ -182,7 +193,7 @@ func (h *Handler) AssignSessionFolder(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to assign session to folder", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]string{"sessionId": sessionID, "folderId": folderID})
+	writeJSON(w, map[string]string{"sessionId": sessionID, "folderId": folderID, "name": body.Name})
 }
 
 // RemoveSessionFolder unpins a session from whatever folder holds it.

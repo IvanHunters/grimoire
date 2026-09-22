@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { Terminal, ChevronDown, ChevronUp, Settings2, Folder, X } from 'lucide-react'
 import ContextMenu, { type ContextMenuItem } from '../common/ContextMenu'
 import { sessionsAPI, type SessionListItem, type StoredSession } from '../../api/sessions'
-import { sessionFoldersAPI, type SessionFolder } from '../../api/sessionFolders'
+import { sessionFoldersAPI, type SessionFolder, type SessionFolderMember } from '../../api/sessionFolders'
 import { tasksAPI } from '../../api/tasks'
 import type { ClaudeSession } from '../../types/claude'
 import { SessionStatusPill, formatSessionAge, formatSessionDate } from './SessionStatusPill'
@@ -46,6 +46,16 @@ const LS_ORDER = 'session-order' // shared with all sidebars
 // MongoDB (it follows the user across browsers); only this bit of view
 // state is local, because a section being open is per-screen, not per-user.
 const LS_FOLDERS_COLLAPSED = 'session-folders-collapsed'
+
+/**
+ * A row in the sessions list. `missing` marks a row rebuilt from a
+ * folder membership because the session itself can no longer be found
+ * anywhere — killed before it wrote a transcript, so it left the live
+ * list, by-project and the archive shelf alike. The folder is then the
+ * only record that it ever existed, and dropping the row would silently
+ * empty a folder the user filled on purpose.
+ */
+type PanelSession = ClaudeSession & { missing?: boolean }
 
 export function ClaudeSessionsPanel({
   isMobile,
@@ -102,7 +112,7 @@ export function ClaudeSessionsPanel({
   const [query, setQuery] = useState('')
   // User-made folders and the session→folder map, both from the backend.
   const [folders, setFolders] = useState<SessionFolder[]>([])
-  const [folderMembers, setFolderMembers] = useState<Record<string, string>>({})
+  const [folderMembers, setFolderMembers] = useState<Record<string, SessionFolderMember>>({})
   // Drilled-into folder. While set, the list shows ONLY that folder's
   // sessions and ignores the status tiers entirely — inside a folder the
   // user groups by topic, and whether a session is ждёт or готово is not
@@ -180,10 +190,23 @@ export function ClaudeSessionsPanel({
     return () => window.removeEventListener('claude-sessions-refresh', loadFolders)
   }, [])
 
+  // The snapshot is taken from the row the user is looking at, which is
+  // the last moment the session is guaranteed to be describable: killed
+  // sessions with no transcript leave every listing for good.
   const assignToFolder = async (sessionId: string, folderId: string) => {
+    const known = sessionSnapshot(sessionId)
     try {
-      await sessionFoldersAPI.assign(folderId, sessionId)
-      setFolderMembers((prev) => ({ ...prev, [sessionId]: folderId }))
+      await sessionFoldersAPI.assign(folderId, sessionId, known.name, known.cwd)
+      setFolderMembers((prev) => ({
+        ...prev,
+        [sessionId]: {
+          sessionId,
+          folderId,
+          name: known.name || prev[sessionId]?.name,
+          cwd: known.cwd || prev[sessionId]?.cwd,
+          addedAt: prev[sessionId]?.addedAt ?? new Date().toISOString(),
+        },
+      }))
     } catch (err) {
       console.error('failed to move session into folder', err)
       alert('Не удалось положить сессию в папку')
@@ -212,10 +235,7 @@ export function ClaudeSessionsPanel({
     try {
       const folder = await sessionFoldersAPI.create(name)
       setFolders((prev) => [...prev, folder])
-      if (sessionId) {
-        await sessionFoldersAPI.assign(folder.id, sessionId)
-        setFolderMembers((prev) => ({ ...prev, [sessionId]: folder.id }))
-      }
+      if (sessionId) await assignToFolder(sessionId, folder.id)
     } catch (err) {
       console.error('failed to create folder', err)
       alert('Не удалось создать папку')
@@ -244,9 +264,9 @@ export function ClaudeSessionsPanel({
       await sessionFoldersAPI.remove(folder.id)
       setFolders((prev) => prev.filter((f) => f.id !== folder.id))
       setFolderMembers((prev) => {
-        const next: Record<string, string> = {}
-        for (const [sid, fid] of Object.entries(prev)) {
-          if (fid !== folder.id) next[sid] = fid
+        const next: Record<string, SessionFolderMember> = {}
+        for (const [sid, member] of Object.entries(prev)) {
+          if (member.folderId !== folder.id) next[sid] = member
         }
         return next
       })
@@ -435,7 +455,7 @@ export function ClaudeSessionsPanel({
   // unpinning. Unpinning is how the user empties a folder — the entry is
   // only offered when the session actually sits in one.
   const folderSubmenu = (session: ClaudeSession): ContextMenuItem[] => {
-    const currentFolderId = folderMembers[session.id]
+    const currentFolderId = folderMembers[session.id]?.folderId
     const items: ContextMenuItem[] = folders.map((folder) => ({
       text: folder.id === currentFolderId ? `✓ ${folder.name}` : folder.name,
       icon: 'folder',
@@ -758,17 +778,37 @@ export function ClaudeSessionsPanel({
     ...allItems.filter((b) => !activeIds.has(b.sessionId)).map(b2c),
     ...stored.filter((e) => !listedIds.has(e.sessionId)).map(s2c),
   ])
-  // session id → the folder's sessions, live or stopped. Built once so
-  // the chip counts and the rows can never disagree, which is exactly
-  // what went wrong when the count came from the membership map while
-  // the rows came from the live list.
-  const sessionsByFolder = new Map<string, ClaudeSession[]>()
-  for (const s of everySession) {
-    const folderId = folderMembers[s.id]
-    if (!folderId) continue
-    const bucket = sessionsByFolder.get(folderId)
-    if (bucket) bucket.push(s)
-    else sessionsByFolder.set(folderId, [s])
+  const knownById = new Map(everySession.map((s) => [s.id, s]))
+  // What the sidebar knows about a session right now, used as the
+  // snapshot stored alongside a new membership.
+  const sessionSnapshot = (sessionId: string) => {
+    const found = knownById.get(sessionId)
+    return { name: found?.name ?? '', cwd: found?.workingDir ?? '' }
+  }
+  // The MEMBERSHIPS decide what is in a folder, not the session lists:
+  // a session killed before it wrote a transcript leaves every listing
+  // for good, and building folder rows from those listings made it
+  // vanish from the folder the user had deliberately filed it into.
+  // When the session can no longer be found, its row is reconstructed
+  // from the name captured when it was filed and marked missing.
+  const sessionsByFolder = new Map<string, PanelSession[]>()
+  for (const [sessionId, member] of Object.entries(folderMembers)) {
+    const found = knownById.get(sessionId)
+    const row: PanelSession = found ?? {
+      id: sessionId,
+      name: member.name || sessionId.slice(0, 8),
+      workingDir: member.cwd || '',
+      dangerousMode: false,
+      messages: [],
+      isActive: false,
+      initialized: false,
+      createdAt: member.addedAt,
+      lastActivity: member.addedAt,
+      missing: true,
+    }
+    const bucket = sessionsByFolder.get(member.folderId)
+    if (bucket) bucket.push(row)
+    else sessionsByFolder.set(member.folderId, [row])
   }
   const folderContents = (folderId: string) => sessionsByFolder.get(folderId) ?? []
   // With a text query, rank NAME matches above content-only matches so an
@@ -814,7 +854,7 @@ export function ClaudeSessionsPanel({
   type PanelRow =
     | { kind: 'folder'; folder: SessionFolder; count: number }
     | { kind: 'unfiled-label' }
-    | { kind: 'session'; session: ClaudeSession; inFolder: boolean }
+    | { kind: 'session'; session: PanelSession; inFolder: boolean }
 
   const buildGroupedRows = (): PanelRow[] => {
     const rows: PanelRow[] = []
@@ -845,7 +885,7 @@ export function ClaudeSessionsPanel({
   const panelRows: PanelRow[] = activeFolder
     ? folderSessions.map((session) => ({ kind: 'session' as const, session, inFolder: true }))
     : filterActive
-      ? visibleSessions.map((session) => ({ kind: 'session' as const, session, inFolder: !!folderMembers[session.id] }))
+      ? visibleSessions.map((session) => ({ kind: 'session' as const, session, inFolder: !!folderMembers[session.id]?.folderId }))
       : buildGroupedRows()
 
   // Drag-to-reorder writes the manual order of the no-status tier, which
@@ -898,7 +938,7 @@ export function ClaudeSessionsPanel({
     setDragOverFolderId(null)
     setDragId(null)
     setDragOverId(null)
-    if (!sessionId || folderMembers[sessionId] === folderId) return
+    if (!sessionId || folderMembers[sessionId]?.folderId === folderId) return
     assignToFolder(sessionId, folderId)
   }
 

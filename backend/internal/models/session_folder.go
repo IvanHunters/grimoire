@@ -19,8 +19,16 @@ type SessionFolder struct {
 // the document _id, so the "a session is in at most one folder" rule is
 // enforced by the primary key rather than by application code: assigning
 // a session to a second folder replaces the row instead of adding one.
+//
+// Name and Cwd are a snapshot taken when the session was filed, not a
+// cache of a value that can be re-read later. A session killed before it
+// writes a transcript disappears from every listing the sidebar has —
+// live, by-project and the archive shelf — and then the folder holds the
+// only remaining record of what the user put there.
 type SessionFolderMember struct {
 	SessionID string    `json:"sessionId" bson:"_id"`
 	FolderID  string    `json:"folderId" bson:"folder_id"`
+	Name      string    `json:"name,omitempty" bson:"name,omitempty"`
+	Cwd       string    `json:"cwd,omitempty" bson:"cwd,omitempty"`
 	AddedAt   time.Time `json:"addedAt" bson:"added_at"`
 }
