@@ -1,0 +1,26 @@
+package models
+
+import "time"
+
+// SessionFolder is a user-made grouping for Claude sessions, shown in the
+// sidebar alongside the status tiers (ждёт / в работе / готово). Unlike
+// those tiers, which the daemon derives from a worker's live state, a
+// folder is chosen by hand and never changes on its own.
+type SessionFolder struct {
+	ID   string `json:"id" bson:"_id"`
+	Name string `json:"name" bson:"name"`
+	// Position orders the folder chips in the sidebar. Assigned on
+	// create as "last + 1" so new folders land at the end.
+	Position  int       `json:"position" bson:"position"`
+	CreatedAt time.Time `json:"createdAt" bson:"created_at"`
+}
+
+// SessionFolderMember pins one session to one folder. The session id is
+// the document _id, so the "a session is in at most one folder" rule is
+// enforced by the primary key rather than by application code: assigning
+// a session to a second folder replaces the row instead of adding one.
+type SessionFolderMember struct {
+	SessionID string    `json:"sessionId" bson:"_id"`
+	FolderID  string    `json:"folderId" bson:"folder_id"`
+	AddedAt   time.Time `json:"addedAt" bson:"added_at"`
+}

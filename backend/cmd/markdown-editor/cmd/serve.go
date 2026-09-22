@@ -222,6 +222,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 		r.Post("/sessions/{id}/archive", handler.ArchiveSession)
 		r.Post("/sessions/{id}/restore", handler.RestoreSession)
 
+		// Session folders — user-made groups shown in the sidebar next
+		// to the status tiers. Registered through one function so the
+		// routing test exercises the same paths the server serves.
+		api.RegisterSessionFolderRoutes(r, handler)
+
 		// Projects
 		r.Get("/projects", handler.ListProjects)
 		r.Post("/projects", handler.CreateProject)

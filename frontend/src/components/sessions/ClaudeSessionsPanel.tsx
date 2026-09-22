@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
-import { Terminal, ChevronDown, ChevronUp, Settings2 } from 'lucide-react'
+import { Terminal, ChevronDown, ChevronUp, Settings2, Folder, FolderOpen, ChevronLeft, X } from 'lucide-react'
 import ContextMenu, { type ContextMenuItem } from '../common/ContextMenu'
 import { sessionsAPI, type SessionListItem, type StoredSession } from '../../api/sessions'
+import { sessionFoldersAPI, type SessionFolder } from '../../api/sessionFolders'
 import { tasksAPI } from '../../api/tasks'
 import type { ClaudeSession } from '../../types/claude'
 import { SessionStatusPill, formatSessionAge, formatSessionDate } from './SessionStatusPill'
@@ -41,6 +42,10 @@ export interface ClaudeSessionsPanelProps {
 const LS_COLLAPSED = 'claude-sessions-collapsed'
 const LS_HEIGHT = 'claude-sessions-height'
 const LS_ORDER = 'session-order' // shared with all sidebars
+// Which folder sections are rolled up. Folder membership itself lives in
+// MongoDB (it follows the user across browsers); only this bit of view
+// state is local, because a section being open is per-screen, not per-user.
+const LS_FOLDERS_COLLAPSED = 'session-folders-collapsed'
 
 export function ClaudeSessionsPanel({
   isMobile,
@@ -81,13 +86,28 @@ export function ClaudeSessionsPanel({
     try { return JSON.parse(localStorage.getItem(LS_ORDER) ?? '[]') } catch { return [] }
   })
   const [dragId, setDragId] = useState<string | null>(null)
-  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null)
+  // Drag target is tracked by session id, not by row index: the list
+  // now also contains folder headers, so a row index no longer lines
+  // up with a position in orderedSessions and reordering would drop
+  // the session in the wrong slot.
+  const [dragOverId, setDragOverId] = useState<string | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   // Sidebar filter: by status tier and by a free-text query (matches the
   // session name locally, plus transcript CONTENT via the search API).
   const [statusFilter, setStatusFilter] = useState<'all' | 'needs' | 'working' | 'ready'>('all')
   const [query, setQuery] = useState('')
+  // User-made folders and the session→folder map, both from the backend.
+  const [folders, setFolders] = useState<SessionFolder[]>([])
+  const [folderMembers, setFolderMembers] = useState<Record<string, string>>({})
+  // Drilled-into folder. While set, the list shows ONLY that folder's
+  // sessions and ignores the status tiers entirely — inside a folder the
+  // user groups by topic, and whether a session is ждёт or готово is not
+  // what they are asking about.
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem(LS_FOLDERS_COLLAPSED) ?? '[]') as string[]) } catch { return new Set() }
+  })
   const [contentHitIds, setContentHitIds] = useState<Set<string>>(new Set())
   // Debounced content search — union its session ids into the visible set
   // so a query also surfaces sessions matched by transcript text, not just
@@ -130,6 +150,118 @@ export function ClaudeSessionsPanel({
   // Persist collapse + height changes locally.
   useEffect(() => { localStorage.setItem(LS_COLLAPSED, String(collapsed)) }, [collapsed])
   useEffect(() => { localStorage.setItem(LS_HEIGHT, String(height)) }, [height])
+  useEffect(() => {
+    localStorage.setItem(LS_FOLDERS_COLLAPSED, JSON.stringify([...collapsedFolders]))
+  }, [collapsedFolders])
+
+  // Folders change only when the user edits them, so they load once and
+  // on the same refresh event the rest of the panel listens to — not on
+  // the 3s session poll.
+  useEffect(() => {
+    const loadFolders = () => {
+      sessionFoldersAPI
+        .list()
+        .then((snapshot) => {
+          setFolders(snapshot.folders)
+          setFolderMembers(snapshot.members)
+        })
+        .catch((err) => {
+          // Keep whatever we already have: a failed refresh should leave
+          // the sidebar grouped as it was, not collapse every folder into
+          // "unfiled" and make sessions look like they lost their folder.
+          console.error('failed to load session folders', err)
+        })
+    }
+    loadFolders()
+    window.addEventListener('claude-sessions-refresh', loadFolders)
+    return () => window.removeEventListener('claude-sessions-refresh', loadFolders)
+  }, [])
+
+  const assignToFolder = async (sessionId: string, folderId: string) => {
+    try {
+      await sessionFoldersAPI.assign(folderId, sessionId)
+      setFolderMembers((prev) => ({ ...prev, [sessionId]: folderId }))
+    } catch (err) {
+      console.error('failed to move session into folder', err)
+      alert('Не удалось положить сессию в папку')
+    }
+  }
+
+  const unpinFromFolder = async (sessionId: string) => {
+    try {
+      await sessionFoldersAPI.unpin(sessionId)
+      setFolderMembers((prev) => {
+        const next = { ...prev }
+        delete next[sessionId]
+        return next
+      })
+    } catch (err) {
+      console.error('failed to unpin session', err)
+      alert('Не удалось открепить сессию от папки')
+    }
+  }
+
+  const createFolderWithSession = async (sessionId: string | null) => {
+    const raw = window.prompt('Название папки:')
+    if (raw == null) return
+    const name = raw.trim()
+    if (!name) return
+    try {
+      const folder = await sessionFoldersAPI.create(name)
+      setFolders((prev) => [...prev, folder])
+      if (sessionId) {
+        await sessionFoldersAPI.assign(folder.id, sessionId)
+        setFolderMembers((prev) => ({ ...prev, [sessionId]: folder.id }))
+      }
+    } catch (err) {
+      console.error('failed to create folder', err)
+      alert('Не удалось создать папку')
+    }
+  }
+
+  const renameFolder = async (folder: SessionFolder) => {
+    const raw = window.prompt('Новое название папки:', folder.name)
+    if (raw == null) return
+    const name = raw.trim()
+    if (!name || name === folder.name) return
+    try {
+      const updated = await sessionFoldersAPI.rename(folder.id, name)
+      setFolders((prev) => prev.map((f) => (f.id === folder.id ? updated : f)))
+    } catch (err) {
+      console.error('failed to rename folder', err)
+      alert('Не удалось переименовать папку')
+    }
+  }
+
+  // Deleting a folder unfiles its sessions (the backend drops the
+  // memberships); the sessions themselves are untouched.
+  const deleteFolder = async (folder: SessionFolder) => {
+    if (!window.confirm(`Удалить папку «${folder.name}»? Сессии останутся, просто выйдут из папки.`)) return
+    try {
+      await sessionFoldersAPI.remove(folder.id)
+      setFolders((prev) => prev.filter((f) => f.id !== folder.id))
+      setFolderMembers((prev) => {
+        const next: Record<string, string> = {}
+        for (const [sid, fid] of Object.entries(prev)) {
+          if (fid !== folder.id) next[sid] = fid
+        }
+        return next
+      })
+      setActiveFolderId((cur) => (cur === folder.id ? null : cur))
+    } catch (err) {
+      console.error('failed to delete folder', err)
+      alert('Не удалось удалить папку')
+    }
+  }
+
+  const toggleFolderCollapsed = (folderId: string) => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev)
+      if (next.has(folderId)) next.delete(folderId)
+      else next.add(folderId)
+      return next
+    })
+  }
 
   // Fetch task titles once when there's at least one note-task-* session
   // we can't already label. Refresh on a 60s tick — task titles rarely
@@ -295,6 +427,53 @@ export function ClaudeSessionsPanel({
     }
   }
 
+  // "В папку ▸" lists every folder, marking the one the session is
+  // already in, then the two ways to change that: a brand new folder, or
+  // unpinning. Unpinning is how the user empties a folder — the entry is
+  // only offered when the session actually sits in one.
+  const folderSubmenu = (session: ClaudeSession): ContextMenuItem[] => {
+    const currentFolderId = folderMembers[session.id]
+    const items: ContextMenuItem[] = folders.map((folder) => ({
+      text: folder.id === currentFolderId ? `✓ ${folder.name}` : folder.name,
+      icon: 'folder',
+      action: () => {
+        if (folder.id === currentFolderId) return
+        assignToFolder(session.id, folder.id)
+      },
+    }))
+    // No divider before this entry: ContextMenu renders dividers only at
+    // the top level, so inside a submenu the flag would silently do
+    // nothing while making the code read as if it separated the groups.
+    items.push({
+      text: 'Новая папка…',
+      icon: 'plus',
+      action: () => createFolderWithSession(session.id),
+    })
+    if (currentFolderId) {
+      items.push({
+        text: 'Открепить от папки',
+        icon: 'unlink',
+        action: () => unpinFromFolder(session.id),
+      })
+    }
+    return items
+  }
+
+  const handleFolderContextMenu = (e: React.MouseEvent, folder: SessionFolder) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setContextMenu({
+      visible: true,
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        { text: 'Открыть папку', icon: 'folder-open', action: () => setActiveFolderId(folder.id) },
+        { text: 'Переименовать', icon: 'edit', action: () => renameFolder(folder) },
+        { text: 'Удалить папку', icon: 'trash', danger: true, action: () => deleteFolder(folder) },
+      ],
+    })
+  }
+
   const handleSessionContextMenu = (e: React.MouseEvent, session: ClaudeSession) => {
     e.preventDefault()
     e.stopPropagation()
@@ -303,6 +482,12 @@ export function ClaudeSessionsPanel({
       x: e.clientX,
       y: e.clientY,
       items: [
+        {
+          text: 'В папку',
+          icon: 'folder',
+          hasSubmenu: true,
+          submenu: folderSubmenu(session),
+        },
         {
           text: 'Rename',
           icon: 'edit',
@@ -579,25 +764,91 @@ export function ClaudeSessionsPanel({
         })
     : orderedSessions
 
-  const handleDragStart = (id: string) => setDragId(id)
-  const handleDragOver = (e: React.DragEvent, idx: number) => {
-    e.preventDefault()
-    setDragOverIdx(idx)
+  // Derived, not synced: if the folder is deleted in another sidebar
+  // instance it stops resolving here and the panel falls back to the
+  // grouped view on the next render, with no effect to keep in step.
+  const activeFolder = folders.find((f) => f.id === activeFolderId) ?? null
+  // Inside a folder the status tiers do not apply: the user asked for
+  // "show me this group", not "show me this group that also happens to
+  // be готово". Only the text query still narrows, and the order is by
+  // last activity so the freshest work in the group sits on top.
+  const folderSessions = activeFolder
+    ? pool.filter((s) => folderMembers[s.id] === activeFolder.id && matchesText(s)).sort(byRecentDesc)
+    : []
+
+  // Rows for the default (no drill-in, no filter) view: one collapsible
+  // section per folder, then everything unfiled under the existing
+  // status tiers. Folders come first because they are the user's own
+  // organisation — the tiers are the fallback for what they have not
+  // filed yet.
+  type PanelRow =
+    | { kind: 'folder'; folder: SessionFolder; count: number }
+    | { kind: 'unfiled-label' }
+    | { kind: 'session'; session: ClaudeSession; inFolder: boolean }
+
+  const buildGroupedRows = (): PanelRow[] => {
+    const rows: PanelRow[] = []
+    const filed = new Set<string>()
+    for (const folder of folders) {
+      const inThisFolder = orderedSessions.filter((s) => folderMembers[s.id] === folder.id)
+      for (const s of inThisFolder) filed.add(s.id)
+      rows.push({ kind: 'folder', folder, count: inThisFolder.length })
+      if (collapsedFolders.has(folder.id)) continue
+      for (const s of [...inThisFolder].sort(byRecentDesc)) {
+        rows.push({ kind: 'session', session: s, inFolder: true })
+      }
+    }
+    const unfiled = orderedSessions.filter((s) => !filed.has(s.id))
+    // The "без папки" label is only worth its line when folders exist
+    // AND something is actually filed — otherwise it labels the whole
+    // list and says nothing.
+    if (folders.length > 0 && filed.size > 0 && unfiled.length > 0) {
+      rows.push({ kind: 'unfiled-label' })
+    }
+    for (const s of unfiled) rows.push({ kind: 'session', session: s, inFolder: false })
+    return rows
   }
-  const handleDrop = (e: React.DragEvent, targetIdx: number) => {
+
+  // Three display modes, in priority order: drilled into a folder, an
+  // active text/status filter (flat list, as before), or the default
+  // grouped view.
+  const panelRows: PanelRow[] = activeFolder
+    ? folderSessions.map((session) => ({ kind: 'session' as const, session, inFolder: true }))
+    : filterActive
+      ? visibleSessions.map((session) => ({ kind: 'session' as const, session, inFolder: !!folderMembers[session.id] }))
+      : buildGroupedRows()
+
+  // Drag-to-reorder writes the manual order of the no-status tier, which
+  // only exists in the default grouped view. In the other two modes the
+  // list is derived (folder membership, or a filter), so dragging a row
+  // would save an order the user cannot see the effect of.
+  const dragEnabled = !activeFolder && !filterActive
+  const emptyMessage = activeFolder
+    ? 'папка пуста'
+    : filterActive
+      ? 'no matches'
+      : 'no active sessions'
+
+  const handleDragStart = (id: string) => setDragId(id)
+  const handleDragOver = (e: React.DragEvent, targetSessionId: string) => {
+    e.preventDefault()
+    setDragOverId(targetSessionId)
+  }
+  const handleDrop = (e: React.DragEvent, targetSessionId: string) => {
     e.preventDefault()
     if (!dragId) return
     const ids = orderedSessions.map((s) => s.id)
     const fromIdx = ids.indexOf(dragId)
-    if (fromIdx === -1 || fromIdx === targetIdx) {
-      setDragId(null); setDragOverIdx(null); return
+    const targetIdx = ids.indexOf(targetSessionId)
+    if (fromIdx === -1 || targetIdx === -1 || fromIdx === targetIdx) {
+      setDragId(null); setDragOverId(null); return
     }
     ids.splice(fromIdx, 1)
     ids.splice(targetIdx, 0, dragId)
     setOrder(ids)
     localStorage.setItem(LS_ORDER, JSON.stringify(ids))
     setDragId(null)
-    setDragOverIdx(null)
+    setDragOverId(null)
   }
 
   const handleClick = async (session: ClaudeSession, sessionName: string) => {
@@ -677,8 +928,10 @@ export function ClaudeSessionsPanel({
           </div>
         </div>
 
-        {/* Filter: text (name + content) and status tier */}
-        {!collapsed && (
+        {/* Filter: text (name + content) and status tier. Hidden while
+            drilled into a folder — in there the folder IS the filter and
+            the session's status is deliberately not part of the choice. */}
+        {!collapsed && !activeFolder && (
           <div className="px-2 pb-1.5 space-y-1.5">
             <input
               value={query}
@@ -706,19 +959,105 @@ export function ClaudeSessionsPanel({
                 </button>
               ))}
             </div>
+            {/* Folder chips. Clicking one drills into that folder; the
+                status buttons above stop applying while you are inside. */}
+            <div className="flex items-center gap-1 flex-wrap">
+              {folders.map((folder) => {
+                const count = Object.values(folderMembers).filter((id) => id === folder.id).length
+                return (
+                  <button
+                    key={folder.id}
+                    onClick={() => setActiveFolderId(folder.id)}
+                    onContextMenu={(e) => handleFolderContextMenu(e, folder)}
+                    title={`${folder.name} — ${count} сессий. Правый клик: переименовать или удалить.`}
+                    className="flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-slate-500 border-white/[0.06] hover:text-slate-300 hover:border-white/[0.12]"
+                  >
+                    <Folder className="w-2.5 h-2.5" />
+                    {folder.name}
+                    <span className="text-slate-700">{count}</span>
+                  </button>
+                )
+              })}
+              <button
+                onClick={() => createFolderWithSession(null)}
+                title="Новая папка"
+                className="text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-slate-600 border-white/[0.06] hover:text-purple-400 hover:border-purple-500/30"
+              >
+                +
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Folder header — shown instead of the filters while drilled in. */}
+        {!collapsed && activeFolder && (
+          <div className="px-2 pb-1.5 flex items-center gap-1.5">
+            <button
+              onClick={() => setActiveFolderId(null)}
+              title="Назад ко всем сессиям"
+              className="flex items-center gap-0.5 text-[10px] font-mono text-slate-500 hover:text-purple-400 transition-colors"
+            >
+              <ChevronLeft className="w-3 h-3" />
+              все
+            </button>
+            <FolderOpen className="w-3 h-3 text-purple-400 flex-shrink-0" />
+            <span className="text-[11px] font-mono text-purple-300 truncate flex-1" title={activeFolder.name}>
+              {activeFolder.name}
+            </span>
+            <span className="text-[10px] font-mono text-slate-700">{folderSessions.length}</span>
           </div>
         )}
 
         {/* List */}
         {!collapsed && (
           <div className="overflow-y-auto px-2 pb-2" style={{ height: `${height}px` }}>
-            {visibleSessions.length === 0 ? (
+            {panelRows.length === 0 ? (
               <div className="text-[10px] font-mono text-slate-700 px-2 py-4 text-center tracking-wider uppercase">
-                {filterActive ? 'no matches' : 'no active sessions'}
+                {emptyMessage}
               </div>
             ) : (
-              <div className="space-y-0.5" onDragLeave={() => setDragOverIdx(null)}>
-                {visibleSessions.map((session, idx) => {
+              <div className="space-y-0.5" onDragLeave={() => setDragOverId(null)}>
+                {panelRows.map((row) => {
+                  if (row.kind === 'folder') {
+                    const isRolled = collapsedFolders.has(row.folder.id)
+                    return (
+                      <div
+                        key={`folder-${row.folder.id}`}
+                        onClick={() => toggleFolderCollapsed(row.folder.id)}
+                        onContextMenu={(e) => handleFolderContextMenu(e, row.folder)}
+                        className="flex items-center gap-1 px-1 pt-1.5 pb-0.5 cursor-pointer group/folder"
+                      >
+                        {isRolled ? (
+                          <ChevronDown className="w-3 h-3 text-slate-700 -rotate-90" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3 text-slate-700" />
+                        )}
+                        <Folder className="w-3 h-3 text-slate-600 group-hover/folder:text-purple-400 transition-colors" />
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 truncate flex-1">
+                          {row.folder.name}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-700">{row.count}</span>
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setActiveFolderId(row.folder.id) }}
+                          title="Открыть только эту папку"
+                          className="opacity-0 group-hover/folder:opacity-100 transition-opacity text-[9px] font-mono text-slate-600 hover:text-purple-400 px-1"
+                        >
+                          открыть
+                        </button>
+                      </div>
+                    )
+                  }
+                  if (row.kind === 'unfiled-label') {
+                    return (
+                      <div
+                        key="unfiled-label"
+                        className="px-1 pt-1.5 pb-0.5 text-[10px] font-mono uppercase tracking-wider text-slate-700"
+                      >
+                        без папки
+                      </div>
+                    )
+                  }
+                  const session = row.session
                   // Display name priority:
                   //   1. For note-task-<id> sessions: REAL task title
                   //      (we look it up via /api/tasks). claude tends to
@@ -751,15 +1090,15 @@ export function ClaudeSessionsPanel({
                   const isRenaming = renamingId === session.id
                   return (
                     <div key={session.id}>
-                      {dragOverIdx === idx && dragId !== session.id && (
+                      {dragOverId === session.id && dragId !== session.id && (
                         <div className="h-px mx-2 mb-0.5 bg-cyan-500/60 rounded-full" />
                       )}
                       <div
-                        draggable={!isRenaming}
+                        draggable={!isRenaming && dragEnabled}
                         onDragStart={() => handleDragStart(session.id)}
-                        onDragEnd={() => { setDragId(null); setDragOverIdx(null) }}
-                        onDragOver={(e) => handleDragOver(e, idx)}
-                        onDrop={(e) => handleDrop(e, idx)}
+                        onDragEnd={() => { setDragId(null); setDragOverId(null) }}
+                        onDragOver={(e) => dragEnabled && handleDragOver(e, session.id)}
+                        onDrop={(e) => dragEnabled && handleDrop(e, session.id)}
                         onContextMenu={(e) => handleSessionContextMenu(e, session)}
                         onClick={() => handleClick(session, sessionName)}
                         className={`w-full flex items-start gap-2 px-2 py-1.5 rounded transition text-left select-none cursor-pointer ${
@@ -793,6 +1132,18 @@ export function ClaudeSessionsPanel({
                               <div className={`flex-1 text-sm font-mono truncate ${isActive ? 'text-purple-300' : 'text-slate-400'}`}>
                                 {sessionName}
                               </div>
+                              {/* Unpin, offered on any row that sits in a
+                                  folder. Emptying a folder is exactly this,
+                                  repeated — the folder itself survives. */}
+                              {row.inFolder && (
+                                <button
+                                  onClick={(e) => { e.stopPropagation(); unpinFromFolder(session.id) }}
+                                  title="Открепить от папки"
+                                  className="flex-shrink-0 text-slate-700 hover:text-red-400 transition-colors"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
                               {session.storedState && (
                                 <span
                                   className={`flex-shrink-0 text-[9px] font-mono uppercase tracking-wider px-1 py-px rounded border ${
