@@ -53,8 +53,15 @@ func runServe(cmd *cobra.Command, args []string) error {
 		slog.Int("ws_port", cfg.WSPort),
 	)
 
-	// Connect to MongoDB
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Connect to MongoDB. One deadline covers the whole startup
+	// sequence, so it has to fit the slowest step in it, not the
+	// fastest: building the tags index reads every note in full (tag
+	// search returns content snippets, so the index holds the
+	// documents) and therefore grows with the collection. At ~470 notes
+	// a degraded Docker port-forward turned that read into 16s and the
+	// server refused to boot — on restart only, which is why it stayed
+	// hidden while the process kept running for days.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(cfg.MongoDBURI))
@@ -83,7 +90,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	logger.Info("mongodb indexes created")
 
-	// Build in-memory tags index
+	// Build in-memory tags index (the slow step the startup deadline
+	// above is sized for).
 	if err := store.BuildTagsIndex(ctx); err != nil {
 		return fmt.Errorf("failed to build tags index: %w", err)
 	}
