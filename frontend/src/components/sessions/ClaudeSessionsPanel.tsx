@@ -732,18 +732,45 @@ export function ClaudeSessionsPanel({
   // already kept.
   const convKey = (s: ClaudeSession) => `${(s.name || '').toLowerCase().trim()}|${s.workingDir || ''}`
   const activeConvKeys = new Set(sessions.map(convKey))
-  const seenGhostKeys = new Set<string>()
-  const pool: ClaudeSession[] = []
-  for (const s of rawPool) {
-    if (activeIds.has(s.id)) {
-      pool.push(s)
-      continue
+  const dedupeGhosts = (list: ClaudeSession[]): ClaudeSession[] => {
+    const seenGhostKeys = new Set<string>()
+    const out: ClaudeSession[] = []
+    for (const s of list) {
+      if (activeIds.has(s.id)) {
+        out.push(s)
+        continue
+      }
+      const k = convKey(s)
+      if (activeConvKeys.has(k) || seenGhostKeys.has(k)) continue
+      seenGhostKeys.add(k)
+      out.push(s)
     }
-    const k = convKey(s)
-    if (activeConvKeys.has(k) || seenGhostKeys.has(k)) continue
-    seenGhostKeys.add(k)
-    pool.push(s)
+    return out
   }
+  const pool: ClaudeSession[] = dedupeGhosts(rawPool)
+  // Everything the panel knows about, live or not. A killed session keeps
+  // its transcript but drops out of the live listing, so folders read
+  // from this instead of from the live sessions: the user filed it on
+  // purpose and expects to still see it there, greyed out rather than
+  // vanished.
+  const everySession: ClaudeSession[] = dedupeGhosts([
+    ...sessions,
+    ...allItems.filter((b) => !activeIds.has(b.sessionId)).map(b2c),
+    ...stored.filter((e) => !listedIds.has(e.sessionId)).map(s2c),
+  ])
+  // session id → the folder's sessions, live or stopped. Built once so
+  // the chip counts and the rows can never disagree, which is exactly
+  // what went wrong when the count came from the membership map while
+  // the rows came from the live list.
+  const sessionsByFolder = new Map<string, ClaudeSession[]>()
+  for (const s of everySession) {
+    const folderId = folderMembers[s.id]
+    if (!folderId) continue
+    const bucket = sessionsByFolder.get(folderId)
+    if (bucket) bucket.push(s)
+    else sessionsByFolder.set(folderId, [s])
+  }
+  const folderContents = (folderId: string) => sessionsByFolder.get(folderId) ?? []
   // With a text query, rank NAME matches above content-only matches so an
   // exact title hit ("Ignite Client…") sits on top and a session that
   // merely mentions the term in its transcript (a weak content hit) sinks
@@ -776,7 +803,7 @@ export function ClaudeSessionsPanel({
   // be готово". Only the text query still narrows, and the order is by
   // last activity so the freshest work in the group sits on top.
   const folderSessions = activeFolder
-    ? pool.filter((s) => folderMembers[s.id] === activeFolder.id && matchesText(s)).sort(byRecentDesc)
+    ? folderContents(activeFolder.id).filter(matchesText).sort(byRecentDesc)
     : []
 
   // Rows for the default (no drill-in, no filter) view: one collapsible
@@ -793,7 +820,7 @@ export function ClaudeSessionsPanel({
     const rows: PanelRow[] = []
     const filed = new Set<string>()
     for (const folder of folders) {
-      const inThisFolder = orderedSessions.filter((s) => folderMembers[s.id] === folder.id)
+      const inThisFolder = folderContents(folder.id)
       for (const s of inThisFolder) filed.add(s.id)
       rows.push({ kind: 'folder', folder, count: inThisFolder.length })
       if (collapsedFolders.has(folder.id)) continue
@@ -992,7 +1019,9 @@ export function ClaudeSessionsPanel({
                 status buttons above stop applying while you are inside. */}
             <div className="flex items-center gap-1 flex-wrap">
               {folders.map((folder) => {
-                const count = Object.values(folderMembers).filter((id) => id === folder.id).length
+                // Counted from the same list the rows come from, so a
+                // killed session is either in both or in neither.
+                const count = folderContents(folder.id).length
                 return (
                   <button
                     key={folder.id}
