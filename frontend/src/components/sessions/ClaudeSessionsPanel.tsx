@@ -974,8 +974,12 @@ export function ClaudeSessionsPanel({
                 <button
                   key={key}
                   onClick={() => { setStatusFilter(key); setActiveFolderId(null) }}
+                  // While a folder is open NO status chip lights up, not
+                  // even "all": the folder is what is being shown, and a
+                  // lit "all" next to a lit folder reads as two active
+                  // selections when only one is.
                   className={`text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
-                    statusFilter === key
+                    statusFilter === key && !activeFolderId
                       ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
                       : 'text-slate-500 border-white/[0.06] hover:text-slate-300'
                   }`}
