@@ -91,6 +91,9 @@ export function ClaudeSessionsPanel({
   // up with a position in orderedSessions and reordering would drop
   // the session in the wrong slot.
   const [dragOverId, setDragOverId] = useState<string | null>(null)
+  // Folder currently under a dragged session — drives the drop highlight
+  // on both the chip row and the section headers.
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
   // Sidebar filter: by status tier and by a free-text query (matches the
@@ -851,6 +854,27 @@ export function ClaudeSessionsPanel({
     setDragOverId(null)
   }
 
+  // Dropping a dragged session onto a folder files it there. Separate
+  // from the reorder drop above: that one rewrites the manual order,
+  // this one writes folder membership, and they never both apply since
+  // a folder chip is not a session row.
+  const handleFolderDragOver = (e: React.DragEvent, folderId: string) => {
+    if (!dragId) return
+    e.preventDefault()
+    e.stopPropagation()
+    setDragOverFolderId(folderId)
+  }
+  const handleFolderDrop = (e: React.DragEvent, folderId: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    const sessionId = dragId
+    setDragOverFolderId(null)
+    setDragId(null)
+    setDragOverId(null)
+    if (!sessionId || folderMembers[sessionId] === folderId) return
+    assignToFolder(sessionId, folderId)
+  }
+
   const handleClick = async (session: ClaudeSession, sessionName: string) => {
     if (renamingId === session.id) return
     // A put-away session cannot be attached to as-is: its transcript is
@@ -969,8 +993,15 @@ export function ClaudeSessionsPanel({
                     key={folder.id}
                     onClick={() => setActiveFolderId(folder.id)}
                     onContextMenu={(e) => handleFolderContextMenu(e, folder)}
-                    title={`${folder.name} — ${count} сессий. Правый клик: переименовать или удалить.`}
-                    className="flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-slate-500 border-white/[0.06] hover:text-slate-300 hover:border-white/[0.12]"
+                    onDragOver={(e) => handleFolderDragOver(e, folder.id)}
+                    onDragLeave={() => setDragOverFolderId((cur) => (cur === folder.id ? null : cur))}
+                    onDrop={(e) => handleFolderDrop(e, folder.id)}
+                    title={`${folder.name} — ${count} сессий. Клик: открыть. Перетащите сюда сессию, чтобы положить её в папку.`}
+                    className={`flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
+                      dragOverFolderId === folder.id
+                        ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/50'
+                        : 'text-slate-500 border-white/[0.06] hover:text-slate-300 hover:border-white/[0.12]'
+                    }`}
                   >
                     <Folder className="w-2.5 h-2.5" />
                     {folder.name}
@@ -1025,7 +1056,13 @@ export function ClaudeSessionsPanel({
                         key={`folder-${row.folder.id}`}
                         onClick={() => toggleFolderCollapsed(row.folder.id)}
                         onContextMenu={(e) => handleFolderContextMenu(e, row.folder)}
-                        className="flex items-center gap-1 px-1 pt-1.5 pb-0.5 cursor-pointer group/folder"
+                        onDragOver={(e) => handleFolderDragOver(e, row.folder.id)}
+                        onDragLeave={() => setDragOverFolderId((cur) => (cur === row.folder.id ? null : cur))}
+                        onDrop={(e) => handleFolderDrop(e, row.folder.id)}
+                        title="Перетащите сюда сессию, чтобы положить её в папку"
+                        className={`flex items-center gap-1 px-1 pt-1.5 pb-0.5 cursor-pointer group/folder rounded ${
+                          dragOverFolderId === row.folder.id ? 'bg-cyan-500/10 ring-1 ring-cyan-500/40' : ''
+                        }`}
                       >
                         {isRolled ? (
                           <ChevronDown className="w-3 h-3 text-slate-700 -rotate-90" />
@@ -1094,9 +1131,9 @@ export function ClaudeSessionsPanel({
                         <div className="h-px mx-2 mb-0.5 bg-cyan-500/60 rounded-full" />
                       )}
                       <div
-                        draggable={!isRenaming && dragEnabled}
+                        draggable={!isRenaming}
                         onDragStart={() => handleDragStart(session.id)}
-                        onDragEnd={() => { setDragId(null); setDragOverId(null) }}
+                        onDragEnd={() => { setDragId(null); setDragOverId(null); setDragOverFolderId(null) }}
                         onDragOver={(e) => dragEnabled && handleDragOver(e, session.id)}
                         onDrop={(e) => dragEnabled && handleDrop(e, session.id)}
                         onContextMenu={(e) => handleSessionContextMenu(e, session)}
