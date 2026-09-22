@@ -229,6 +229,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 		r.Post("/sessions/{id}/compact", handler.CompactSession)
 		r.Post("/sessions/{id}/archive", handler.ArchiveSession)
 		r.Post("/sessions/{id}/restore", handler.RestoreSession)
+		// Stopping a session is its own route, never a flag on the
+		// delete one: see KillSession.
+		api.RegisterSessionKillRoute(r, handler)
 
 		// Session folders — user-made groups shown in the sidebar next
 		// to the status tiers. Registered through one function so the

@@ -126,8 +126,12 @@ export const sessionsAPI = {
   // Stop the worker and leave the transcript alone. This is what a
   // "kill" must do: the session stays listed and resumable, only the
   // process goes away.
+  // Stops the worker and nothing else: the transcript stays in place and
+  // the session can be resumed. Deliberately NOT the DELETE route —
+  // there, one query parameter away, sits the branch that moves the
+  // transcript to trash.
   killSession: async (sessionId: string): Promise<void> => {
-    await apiClient.delete(`/sessions/${sessionId}`)
+    await apiClient.post(`/sessions/${encodeURIComponent(sessionId)}/kill`)
   },
 
   // Put a session away: worker stops, transcript moves to the archive

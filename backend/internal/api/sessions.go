@@ -594,3 +594,40 @@ func (h *Handler) stopWorker(sessionID string) {
 	}()
 
 }
+
+// KillSession stops a session's worker and leaves everything else
+// alone. It exists as its own route rather than as a flag on
+// DeleteSession because the two actions differ by a single query
+// parameter there (`?transcript=true` moves the JSONL to trash), and a
+// button labelled "Kill" should not be able to reach a destructive
+// branch by way of a typo or a future refactor. Nothing here reads the
+// query string.
+func (h *Handler) KillSession(w http.ResponseWriter, r *http.Request) {
+	sessionID := chi.URLParam(r, "id")
+	if sessionID == "" {
+		http.Error(w, "Session ID required", http.StatusBadRequest)
+		return
+	}
+
+	h.stopWorker(sessionID)
+
+	// Mark it stopped so the sidebar and MCP agree on its state. The
+	// transcript stays exactly where it is, so the session remains
+	// resumable.
+	if h.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		sessionStorage := storage.NewSessionStorage(h.db)
+		if err := sessionStorage.UpdateSessionStatus(ctx, sessionID, "terminated"); err != nil {
+			h.logger.Warn("update session status after kill (non-fatal)", "session_id", sessionID, "error", err)
+		}
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// RegisterSessionKillRoute mounts the kill endpoint. Registered through
+// a function so the test drives the same path the server serves.
+func RegisterSessionKillRoute(r chi.Router, h *Handler) {
+	r.Post("/sessions/{id}/kill", h.KillSession)
+}
