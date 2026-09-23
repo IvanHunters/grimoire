@@ -989,8 +989,31 @@ export function ClaudeSessionsPanel({
   // "show me this group", not "show me this group that also happens to
   // be готово". Only the text query still narrows, and the order is by
   // last activity so the freshest work in the group sits on top.
+  // Inside a folder the order is by what the session needs from the
+  // user, not by when it last spoke: waiting first, then running, then
+  // finished, then everything else. Within a band it is by name, so a
+  // row keeps its place between polls instead of drifting every time a
+  // worker prints something.
+  const folderBand = (session: PanelSession): number => {
+    if (needsYou(session)) return 0
+    if (isWorking(session)) return 1
+    if (isReady(session)) return 2
+    return 3
+  }
+  const byBandThenName = (a: PanelSession, b: PanelSession) => {
+    const band = folderBand(a) - folderBand(b)
+    if (band !== 0) return band
+    const an = (a.name || a.id).trim()
+    const bn = (b.name || b.id).trim()
+    // localeCompare so Cyrillic and Latin sort the way the user reads
+    // them, and numeric so "4380" comes before "4386" rather than
+    // being compared character by character.
+    const byName = an.localeCompare(bn, undefined, { numeric: true, sensitivity: 'base' })
+    return byName !== 0 ? byName : (a.id < b.id ? -1 : 1)
+  }
+
   const folderSessions = activeFolder
-    ? folderContents(activeFolder.id).filter(matchesText).sort(byRecentDesc)
+    ? folderContents(activeFolder.id).filter(matchesText).sort(byBandThenName)
     : []
 
   // Rows for the default (no drill-in, no filter) view: one collapsible
@@ -1011,7 +1034,7 @@ export function ClaudeSessionsPanel({
       for (const s of inThisFolder) filed.add(s.id)
       rows.push({ kind: 'folder', folder, count: inThisFolder.length })
       if (collapsedFolders.has(folder.id)) continue
-      for (const s of [...inThisFolder].sort(byRecentDesc)) {
+      for (const s of [...inThisFolder].sort(byBandThenName)) {
         rows.push({ kind: 'session', session: s, inFolder: true })
       }
     }
