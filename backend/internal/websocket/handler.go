@@ -539,11 +539,18 @@ resumeResolved:
 	// if it lands before manager.sessions[grimoireID] is populated.
 	// Listing.go's managedInfo also feeds the name, but only after
 	// the spawn goroutine finishes. Belt and braces.
+	// EnsureSessionName, not Upsert: the name on an init is a HINT from
+	// whatever UI surface opened the session — a tab label, a row title
+	// — not a decision to rename. Overwriting with it let one session's
+	// title spread onto others: opening a row five times under five
+	// different ids stamped that row's name onto five unrelated
+	// sessions, and their own titles were gone. A deliberate rename
+	// goes through PUT /sessions/{id}/name, which does overwrite.
 	if msg.SessionName != "" && !strings.HasPrefix(msg.SessionName, "grimoire-") && h.sessionStorage != nil {
 		go func(id, name string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if err := h.sessionStorage.UpsertSessionName(ctx, id, name); err != nil {
+			if err := h.sessionStorage.EnsureSessionName(ctx, id, name); err != nil {
 				h.logger.Warn("preflight overlay write (non-fatal)",
 					slog.String("session_id", id), slog.Any("error", err))
 			}
