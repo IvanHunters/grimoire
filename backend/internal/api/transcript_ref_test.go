@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"go.mongodb.org/mongo-driver/bson"
 
+	"github.com/ivanohotnikov/markdown-editor/internal/models"
 	"github.com/ivanohotnikov/markdown-editor/internal/storage"
 )
 
@@ -263,5 +264,37 @@ func TestMappingIsNotOverwrittenByALaterWorker(t *testing.T) {
 	}
 	if got != realTranscript {
 		t.Fatalf("mapping = %q, want the original %q kept", got, realTranscript)
+	}
+}
+
+// Saving a session must not erase the transcript pointer. SaveSession
+// replaced the whole document, so every save silently dropped any field
+// the struct does not carry — and the pointer was then refilled with
+// whatever worker happened to be starting, which is how the links kept
+// coming back broken after a page reload.
+func TestSavingASessionKeepsItsTranscriptPointer(t *testing.T) {
+	h := folderHandler(t)
+	const handle = "global-saved"
+	const transcript = "eeeeeeee-0000-0000-0000-000000000000"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ss := storage.NewSessionStorage(h.db)
+
+	if err := ss.UpsertSessionDaemonUUID(ctx, handle, transcript); err != nil {
+		t.Fatalf("record pointer: %v", err)
+	}
+	if err := ss.SaveSession(ctx, &models.ClaudeSession{
+		ID: handle, Name: "a session", Status: "active",
+	}); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	got, err := ss.GetSessionDaemonUUID(ctx, handle)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if got != transcript {
+		t.Fatalf("pointer = %q after save, want %q kept", got, transcript)
 	}
 }

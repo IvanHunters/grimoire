@@ -556,6 +556,23 @@ resumeResolved:
 	//   default → fresh spawn (subprocess or daemon dispatch)
 	var session *claude.ClaudeSession
 	var spawnErr error
+
+	// Before spawning anything: if this session already has a worker
+	// running under the uuid its transcript uses, join THAT instead. A
+	// resumed session answers to that uuid, not to the id the sidebar
+	// addresses it by, so a plain spawn here starts a second, empty
+	// worker beside the running one — which is what put a blank Claude
+	// on screen next to a review that was still in progress. Only the
+	// default branch is affected: an explicit attach or resume already
+	// names its target.
+	if msg.AttachToSessionID == "" && msg.ResumeFromSessionID == "" && h.sessionStorage != nil {
+		if uuid := h.liveWorkerForSession(msg.SessionID); uuid != "" {
+			h.logger.Info("joining the worker this session already has",
+				slog.String("session_id", msg.SessionID), slog.String("worker_uuid", uuid))
+			msg.AttachToSessionID = uuid
+		}
+	}
+
 	switch {
 	case msg.AttachToSessionID != "":
 		session, spawnErr = h.manager.GetOrAttach(msg.SessionID, msg.AttachToSessionID)
@@ -1427,5 +1444,33 @@ func (h *Handler) getFolderProjectPath(folderPath string) string {
 		}
 	}
 
+	return ""
+}
+
+// liveWorkerForSession returns the uuid of a RUNNING worker that belongs
+// to this session but answers to a different id, or "" when there is
+// none. The link is the transcript pointer recorded when the session
+// first ran; a worker is only reported when the daemon still lists it,
+// so a stale pointer cannot redirect a fresh start.
+func (h *Handler) liveWorkerForSession(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	uuid, err := h.sessionStorage.GetSessionDaemonUUID(ctx, sessionID)
+	if err != nil || uuid == "" || uuid == sessionID {
+		return ""
+	}
+	jobs, err := (&daemon.Client{Logger: h.logger}).ListSessions()
+	if err != nil {
+		return ""
+	}
+	for _, j := range jobs {
+		if j.SessionID == uuid {
+			return uuid
+		}
+	}
 	return ""
 }

@@ -47,18 +47,46 @@ func (s *SessionStorage) invalidateOverlay() {
 	s.overlayMu.Unlock()
 }
 
-// SaveSession saves or updates a session in MongoDB
+// SaveSession saves or updates a session in MongoDB.
+//
+// It UPDATES the fields it owns instead of replacing the document.
+// Replacing dropped every field the struct does not carry — notably the
+// transcript pointer, which is written by a different path — so each
+// save silently unlinked a session from its history, and the pointer
+// was then refilled with whichever worker happened to be starting. That
+// is why restored links kept breaking again after a page reload.
 func (s *SessionStorage) SaveSession(ctx context.Context, session *models.ClaudeSession) error {
 	collection := s.db.Collection(sessionsCollection)
 
 	session.UpdatedAt = time.Now()
 
-	opts := options.Replace().SetUpsert(true)
-	_, err := collection.ReplaceOne(
+	set := bson.M{
+		"name":           session.Name,
+		"dangerous_mode": session.DangerousMode,
+		"working_dir":    session.WorkingDir,
+		"status":         session.Status,
+		"messages":       session.Messages,
+		"updated_at":     session.UpdatedAt,
+		"last_activity":  session.LastActivity,
+	}
+	if session.MCPConfigPath != "" {
+		set["mcp_config_path"] = session.MCPConfigPath
+	}
+	if session.Notes != "" {
+		set["notes"] = session.Notes
+	}
+	if session.DaemonUUID != "" {
+		set["daemon_uuid"] = session.DaemonUUID
+	}
+
+	_, err := collection.UpdateOne(
 		ctx,
 		bson.M{"_id": session.ID},
-		session,
-		opts,
+		bson.M{
+			"$set":         set,
+			"$setOnInsert": bson.M{"created_at": session.CreatedAt},
+		},
+		options.Update().SetUpsert(true),
 	)
 
 	return err
