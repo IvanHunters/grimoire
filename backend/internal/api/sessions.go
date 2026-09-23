@@ -572,24 +572,17 @@ func (h *Handler) stopWorker(sessionID string) {
 			return
 		}
 		for _, j := range jobs {
-			if j.SessionID == sessionID {
-				if rmErr := client.Remove(j.Short); rmErr != nil {
-					h.logger.Warn("daemon worker remove failed",
-						"session_id", sessionID, "short", j.Short, "error", rmErr)
-				}
-				return
+			// A resumed or forked worker runs under its own id and only
+			// names the session it came from, so the id alone is not
+			// enough to find it — see WorkerMatchesSession.
+			if !WorkerMatchesSession(j.Name, j.SessionID, sessionID) {
+				continue
 			}
-			// Also match the "grimoire-resume-<short>" name pattern in
-			// case the row's sessionID was the historical parent and the
-			// live worker is the resume child.
-			if strings.HasPrefix(j.Name, "grimoire-resume-") &&
-				strings.TrimPrefix(j.Name, "grimoire-resume-") == sessionID[:min(8, len(sessionID))] {
-				if rmErr := client.Remove(j.Short); rmErr != nil {
-					h.logger.Warn("daemon resume-child remove failed",
-						"session_id", sessionID, "short", j.Short, "error", rmErr)
-				}
-				return
+			if rmErr := client.Remove(j.Short); rmErr != nil {
+				h.logger.Warn("daemon worker remove failed",
+					"session_id", sessionID, "short", j.Short, "name", j.Name, "error", rmErr)
 			}
+			return
 		}
 	}()
 

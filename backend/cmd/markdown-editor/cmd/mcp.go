@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/ivanohotnikov/markdown-editor/internal/api"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/compact"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/daemon"
@@ -2746,10 +2747,10 @@ func killLiveWorker(mcpCtx *MCPContext, sessionID string) (bool, string) {
 		return false, ""
 	}
 	for _, j := range jobs {
-		match := j.SessionID == sessionID ||
-			(strings.HasPrefix(j.Name, "grimoire-resume-") &&
-				strings.TrimPrefix(j.Name, "grimoire-resume-") == sessionID[:min(8, len(sessionID))])
-		if match {
+		// Same matcher the HTTP kill path uses: a resumed or forked
+		// worker runs under its own id and names its parent session,
+		// so comparing ids alone never finds it.
+		if api.WorkerMatchesSession(j.Name, j.SessionID, sessionID) {
 			if err := client.Remove(j.Short); err == nil {
 				return true, j.Short
 			}
