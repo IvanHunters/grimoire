@@ -79,13 +79,21 @@ function Header({ onNoteSelect, previewRef, onToggleMobileSidebar, onCloseMobile
     // folder"); it adds the tab itself and asks here for the panel to be
     // shown, so the new session is on screen instead of only existing.
     const openTerminal = () => setGlobalTerminalOpen(true)
+    // The sidebar opens transcripts too: clicking a STOPPED session
+    // should show what it did, not spawn an empty worker under its id.
+    const openTranscriptEvent = (e: Event) => {
+      const id = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId
+      if (id) openTranscript(id)
+    }
     window.addEventListener('keydown', handler)
     window.addEventListener('open-sessions-modal', openHandler)
     window.addEventListener('open-global-terminal', openTerminal)
+    window.addEventListener('open-session-transcript', openTranscriptEvent)
     return () => {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('open-sessions-modal', openHandler)
       window.removeEventListener('open-global-terminal', openTerminal)
+      window.removeEventListener('open-session-transcript', openTranscriptEvent)
     }
   }, [])
 

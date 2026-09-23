@@ -1063,13 +1063,50 @@ export function ClaudeSessionsPanel({
       }
     }
     // Note-bound chats go through ChatPanel via onOpenChatWithNote.
-    // Anything else (global-*, task-*, raw daemon UUIDs) → attach modal.
     if (session.id.startsWith('note-') && !session.id.startsWith('note-task-')) {
       const noteId = session.id.replace('note-', '')
       onOpenChatWithNote?.(noteId)
-    } else {
-      onAttachToSession?.(session.id, sessionName)
+      if (isMobile) onMobileClose?.()
+      return
     }
+
+    // A STOPPED session has no worker to attach to. Attaching anyway is
+    // what made a killed session open blank: the backend spawns a fresh
+    // worker under the same id, on top of a transcript that is still on
+    // disk. Show that transcript instead — from there the user can
+    // continue or fork it.
+    const live = Boolean(session.state || session.tempo)
+    if (!live) {
+      // A quick terminal's transcript is named after the worker's uuid,
+      // not its `global-*` handle, so the handle is resolved first or
+      // the viewer looks for a file that was never named that.
+      let transcriptId = session.id
+      let hasTranscript = true
+      try {
+        const ref = await sessionsAPI.transcriptRef(session.id)
+        if (ref.daemonUuid) transcriptId = ref.daemonUuid
+        hasTranscript = ref.hasTranscript
+      } catch (err) {
+        // Keep going with the id we have: a failed lookup should not
+        // turn into "no history", which is a much stronger claim.
+        console.error('failed to resolve the transcript reference', err)
+      }
+      if (!hasTranscript) {
+        // Having somewhere to look is not the same as having something
+        // to show. Saying so beats opening a blank window, which is
+        // indistinguishable from losing the data.
+        alert('У этой сессии нет сохранённой истории — она была остановлена до первой записи')
+        if (isMobile) onMobileClose?.()
+        return
+      }
+      window.dispatchEvent(new CustomEvent('open-session-transcript', {
+        detail: { sessionId: transcriptId },
+      }))
+      if (isMobile) onMobileClose?.()
+      return
+    }
+
+    onAttachToSession?.(session.id, sessionName)
     if (isMobile) onMobileClose?.()
   }
 

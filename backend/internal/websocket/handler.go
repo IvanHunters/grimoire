@@ -606,6 +606,27 @@ resumeResolved:
 		}(session.DaemonUUID, msg.SessionName)
 	}
 
+	// Record which worker uuid this session's transcript is written
+	// under. A quick terminal is addressed by a `global-*` handle while
+	// claude names the JSONL after the worker's own uuid, and that link
+	// has so far existed only in the manager's memory — so stopping the
+	// worker severed it and reopening the session started an empty one
+	// on top of an intact transcript. Written unconditionally (not only
+	// for named sessions): the mapping is what makes a stopped session
+	// openable at all.
+	if h.sessionStorage != nil && session.DaemonUUID != "" && session.DaemonUUID != msg.SessionID {
+		go func(handle, uuid string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := h.sessionStorage.UpsertSessionDaemonUUID(ctx, handle, uuid); err != nil {
+				h.logger.Warn("record transcript reference (non-fatal)",
+					slog.String("session_id", handle),
+					slog.String("daemon_uuid", uuid),
+					slog.Any("error", err))
+			}
+		}(msg.SessionID, session.DaemonUUID)
+	}
+
 	// Send success response
 	conn.WriteJSON(WSResponse{
 		Type:      "session_started",

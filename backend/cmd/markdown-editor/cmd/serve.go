@@ -232,6 +232,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 		// Stopping a session is its own route, never a flag on the
 		// delete one: see KillSession.
 		api.RegisterSessionKillRoute(r, handler)
+		// Where a session's transcript actually lives — see
+		// SessionTranscriptRef.
+		api.RegisterSessionTranscriptRefRoute(r, handler)
 
 		// Session folders — user-made groups shown in the sidebar next
 		// to the status tiers. Registered through one function so the

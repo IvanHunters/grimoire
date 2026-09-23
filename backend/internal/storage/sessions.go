@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -349,4 +350,57 @@ func (s *SessionStorage) CreateSessionsIndexes(ctx context.Context) error {
 
 	_, err := collection.Indexes().CreateMany(ctx, indexes)
 	return err
+}
+
+// UpsertSessionDaemonUUID records which worker uuid a session's
+// transcript is written under.
+//
+// A quick terminal is addressed by a `global-*` handle, but claude names
+// its JSONL after the worker's own uuid. Until this write, the mapping
+// lived only in the manager's memory, so stopping the worker — or
+// restarting the backend — severed it for good: the transcript stayed on
+// disk while nothing could say which session it belonged to, and opening
+// that session started an empty one over it.
+//
+// Only the mapping is written. The name is set by a different path at a
+// different time, and merging the two writes is how one session's title
+// once ended up on another's record.
+func (s *SessionStorage) UpsertSessionDaemonUUID(ctx context.Context, sessionID, daemonUUID string) error {
+	if sessionID == "" || daemonUUID == "" || sessionID == daemonUUID {
+		// Nothing to map: a session addressed by its own uuid needs no
+		// indirection, and writing one would only invite drift.
+		return nil
+	}
+
+	collection := s.db.Collection(sessionsCollection)
+	_, err := collection.UpdateOne(
+		ctx,
+		bson.M{"_id": sessionID},
+		bson.M{
+			"$set":         bson.M{"daemon_uuid": daemonUUID, "updated_at": time.Now()},
+			"$setOnInsert": bson.M{"created_at": time.Now()},
+		},
+		options.Update().SetUpsert(true),
+	)
+	if err != nil {
+		return fmt.Errorf("record daemon uuid for %s: %w", sessionID, err)
+	}
+	return nil
+}
+
+// GetSessionDaemonUUID returns the worker uuid recorded for a session,
+// or "" when none was — which is the normal case for a session that is
+// addressed by its own uuid already.
+func (s *SessionStorage) GetSessionDaemonUUID(ctx context.Context, sessionID string) (string, error) {
+	var doc struct {
+		DaemonUUID string `bson:"daemon_uuid"`
+	}
+	err := s.db.Collection(sessionsCollection).FindOne(ctx, bson.M{"_id": sessionID}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read daemon uuid for %s: %w", sessionID, err)
+	}
+	return doc.DaemonUUID, nil
 }

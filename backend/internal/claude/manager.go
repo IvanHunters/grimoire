@@ -118,7 +118,6 @@ func lookupHistoricalNameByShortUncached(prefix string) string {
 	return hdr.Name
 }
 
-
 // isUUIDLike reports whether s has the canonical 8-4-4-4-12 UUID shape.
 // We treat such sessionIDs as "potentially identifying a claude daemon
 // session" — clickers from SessionsModal / Sidebar carry full UUIDs.
@@ -1032,6 +1031,10 @@ func (m *SessionManager) GetOrCreate(sessionID string, dangerousMode bool, worki
 			CreatedAt:     newSession.CreatedAt,
 			UpdatedAt:     time.Now(),
 			LastActivity:  newSession.LastActivity,
+			// Saved with the record rather than by a separate write:
+			// SaveSession REPLACES the document, so a mapping written
+			// alongside it would simply be dropped here.
+			DaemonUUID: newSession.DaemonUUID,
 		}
 		if err := m.storage.SaveSession(ctx, dbRecord); err != nil {
 			m.logger.Error("failed to save session to DB", slog.Any("error", err))

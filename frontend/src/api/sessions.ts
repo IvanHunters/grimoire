@@ -160,6 +160,21 @@ export const sessionsAPI = {
     await apiClient.put(`/sessions/${sessionId}/name`, { name })
   },
 
+  // Where this session's transcript actually lives. A quick terminal is
+  // addressed by a `global-*` handle while claude writes the JSONL under
+  // the worker's own uuid; the backend records that mapping so a stopped
+  // session can still be opened. An empty daemonUuid means no mapping —
+  // normal for a session addressed by its own uuid.
+  transcriptRef: async (sessionId: string): Promise<{ daemonUuid: string; hasTranscript: boolean }> => {
+    const response = await apiClient.get<{ sessionId: string; daemonUuid: string; hasTranscript: boolean }>(
+      `/sessions/${encodeURIComponent(sessionId)}/transcript-ref`,
+    )
+    return {
+      daemonUuid: response.data.daemonUuid || '',
+      hasTranscript: Boolean(response.data.hasTranscript),
+    }
+  },
+
   getStatus: async (sessionId: string): Promise<SessionStatus> => {
     const response = await apiClient.get<SessionStatus>(`/sessions/${sessionId}/status`)
     return response.data
