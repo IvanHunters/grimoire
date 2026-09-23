@@ -31,7 +31,9 @@ interface SidebarProps {
    * existing live session. sessionId here is whatever the backend
    * keyed the session by (often the daemon UUID).
    */
-  onAttachToSession?: (sessionId: string, sessionName: string) => void
+  /** `resumeFrom` carries the transcript to continue for a session
+   *  that is not running; absent when it already has a worker. */
+  onAttachToSession?: (sessionId: string, sessionName: string, resumeFrom?: string) => void
   onSessionDeleted?: (sessionId: string) => void
   activeSessionId?: string
   mobileOpen?: boolean

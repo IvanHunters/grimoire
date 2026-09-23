@@ -49,6 +49,10 @@ function HomePage() {
   // attachForkSourceId holds the SOURCE's full UUID for the next mount;
   // it's null once the fork is established (after first init).
   const [attachForkSourceId, setAttachForkSourceId] = useState<string | null>(null)
+  // Transcript to continue for a session that is not running. Separate
+  // from the fork source: continuing keeps the same conversation, while
+  // forking branches a copy, and the two must not be confused.
+  const [attachResumeFromId, setAttachResumeFromId] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
@@ -384,13 +388,16 @@ function HomePage() {
           onToggleCollapse={setSidebarCollapsed}
           onNoteSelect={handleNoteSelect}
           onOpenChatWithNote={handleOpenChatWithNote}
-          onAttachToSession={(id, name) => {
+          onAttachToSession={(id, name, resumeFrom) => {
             // Regular sidebar click — NOT a fork action. Reset the
             // fork-source state so the next ChatPanel mount doesn't
             // re-send resumeFromSessionId/fork in its WS init,
             // which would spawn yet another fork against the OLD
             // source (Bug from fork audit).
             setAttachForkSourceId(null)
+            // A stopped session carries the transcript to continue; a
+            // running one carries nothing and simply attaches.
+            setAttachResumeFromId(resumeFrom ?? null)
             setAttachSessionId(id)
             setAttachSessionName(name)
           }}
@@ -552,16 +559,20 @@ function HomePage() {
           // Re-key on the active sessionId so a fork forces a fresh
           // TerminalChat mount — otherwise React reuses the old component
           // and never re-sends the resume init.
-          key={attachSessionId}
+          // Re-key on what the panel connects to, so opening another
+          // row remounts the terminal instead of leaving it attached to
+          // the previous session.
+          key={`${attachSessionId}-${attachForkSourceId ?? attachResumeFromId ?? ''}`}
           visible={!!attachSessionId}
           customSessionId={attachSessionId}
           customSessionName={attachSessionName}
-          resumeFromSessionId={attachForkSourceId ?? undefined}
+          resumeFromSessionId={attachForkSourceId ?? attachResumeFromId ?? undefined}
           resumeFork={!!attachForkSourceId}
           onClose={() => {
             setAttachSessionId(null)
             setAttachSessionName('')
             setAttachForkSourceId(null)
+            setAttachResumeFromId(null)
           }}
           onCloseMobileSidebar={() => setMobileSidebarOpen(false)}
           onForked={(newId, newName, sourceId) => {

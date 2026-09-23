@@ -29,9 +29,11 @@ export interface ClaudeSessionsPanelProps {
   isMobile?: boolean
   /** Currently-attached session — used for the purple-active highlight. */
   activeSessionId?: string
-  /** Called when user clicks a non-note session (or when no
-   *  onOpenChatWithNote provided). Page should open attach modal. */
-  onAttachToSession?: (sessionId: string, name: string) => void
+  /** Called when the user clicks a non-note session (or when no
+   *  onOpenChatWithNote is provided). The page opens its ordinary chat
+   *  panel. `resumeFrom` is the transcript to continue when the session
+   *  is not running; absent when it already has a worker. */
+  onAttachToSession?: (sessionId: string, name: string, resumeFrom?: string) => void
   /** Called when user clicks a `note-<id>` session. */
   onOpenChatWithNote?: (noteId: string) => void
   /** Called after sessionsAPI.deleteSession succeeds (e.g. to close a
@@ -1188,18 +1190,16 @@ export function ClaudeSessionsPanel({
         if (isMobile) onMobileClose?.()
         return
       }
-      // Continue it under its OWN id, resuming the transcript. Opening
-      // it as the transcript made the session take that id, so the row
-      // it came from no longer matched its worker and showed no status.
-      if (transcriptId !== session.id) {
-        window.dispatchEvent(new CustomEvent('open-session-resume', {
-          detail: { sessionId: session.id, resumeFrom: transcriptId, name: sessionName },
-        }))
-      } else {
-        window.dispatchEvent(new CustomEvent('open-session-transcript', {
-          detail: { sessionId: transcriptId },
-        }))
-      }
+      // The ordinary panel, like every other session — no separate
+      // window and no mode announced. The row keeps its own id and the
+      // transcript is only what gets continued; opening it AS the
+      // transcript made the session take that id, and then its row no
+      // longer matched its own worker.
+      onAttachToSession?.(
+        session.id,
+        sessionName,
+        transcriptId !== session.id ? transcriptId : undefined,
+      )
       if (isMobile) onMobileClose?.()
       return
     }
