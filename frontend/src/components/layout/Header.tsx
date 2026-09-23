@@ -51,6 +51,11 @@ function Header({ onNoteSelect, previewRef, onToggleMobileSidebar, onCloseMobile
   // viewer — that's pointless for sessions still in flight.
   const attachToLive = (sessionId: string, name: string) => {
     setResumeMode('attach')
+    // Clear any transcript left from a previous open. Without this the
+    // panel attached to the new session while still resuming the old
+    // one's transcript — the header read "RESUMING · <previous row>"
+    // and the terminal showed that conversation.
+    setResumeFrom(null)
     setResumeSessionId(sessionId)
     setResumeSessionName(name)
   }
@@ -388,6 +393,7 @@ function Header({ onNoteSelect, previewRef, onToggleMobileSidebar, onCloseMobile
           setViewerScrollLine(undefined)
         }}
         onContinue={(id, name) => {
+          setResumeFrom(null)
           // Leave viewer mounted — modal back-stack returns here when
           // the resume modal closes. ResumeChatModal z-2200 covers
           // TranscriptViewer z-2100 visually.
@@ -396,6 +402,7 @@ function Header({ onNoteSelect, previewRef, onToggleMobileSidebar, onCloseMobile
           setResumeSessionName(name)
         }}
         onFork={(id, name) => {
+          setResumeFrom(null)
           setResumeMode('fork')
           setResumeSessionId(id)
           setResumeSessionName(name)
