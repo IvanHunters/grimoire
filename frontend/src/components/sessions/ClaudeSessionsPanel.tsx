@@ -179,14 +179,19 @@ export function ClaudeSessionsPanel({
     localStorage.setItem(LS_FOLDERS_COLLAPSED, JSON.stringify([...collapsedFolders]))
   }, [collapsedFolders])
 
-  // Folders change only when the user edits them, so they load once and
-  // on the same refresh event the rest of the panel listens to — not on
-  // the 3s session poll.
+  // Polled on the same tick as the sessions, not loaded once: the
+  // membership now carries each session's LIVE state (the backend
+  // resolves it, because a resumed session's worker answers to a
+  // different id than the row was filed under). Loading it once meant a
+  // session started from Continue showed no status until the page was
+  // reloaded.
   useEffect(() => {
+    let cancelled = false
     const loadFolders = () => {
       sessionFoldersAPI
         .list()
         .then((snapshot) => {
+          if (cancelled) return
           setFolders(snapshot.folders)
           setFolderMembers(snapshot.members)
         })
@@ -198,8 +203,13 @@ export function ClaudeSessionsPanel({
         })
     }
     loadFolders()
+    const poll = window.setInterval(loadFolders, 3000)
     window.addEventListener('claude-sessions-refresh', loadFolders)
-    return () => window.removeEventListener('claude-sessions-refresh', loadFolders)
+    return () => {
+      cancelled = true
+      window.clearInterval(poll)
+      window.removeEventListener('claude-sessions-refresh', loadFolders)
+    }
   }, [])
 
   // The snapshot is taken from the row the user is looking at, which is
