@@ -102,7 +102,11 @@ func (s *MongoStorage) fillMemberNames(ctx context.Context, members map[string]m
 		if !ok {
 			continue
 		}
-		if member.Name == "" {
+		// The session's own record wins. The membership carries a name
+		// too, but that is a SNAPSHOT from filing time, kept for rows
+		// whose session no longer has a record — letting it win would
+		// make a rename look like it did nothing on every filed row.
+		if k.Name != "" {
 			member.Name = k.Name
 		}
 		if member.Cwd == "" {

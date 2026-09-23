@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/ivanohotnikov/markdown-editor/internal/api"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/compact"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/daemon"
@@ -2730,8 +2729,9 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 // all of those (that is why deleting a quick terminal only cleared Mongo
 // but left the shell running). It then falls back to a direct daemon scan
 // for external/orphan workers the manager does not track (kvaps-spawned,
-// cross-restart orphans, resume children by name). The transcript is
-// never touched. Returns whether a worker was killed and, when known, the
+// cross-restart orphans, resume children), matched by identifier — the
+// caller's id, the session's transcript uuid, and the links recorded
+// when its workers started. The transcript is never touched. Returns whether a worker was killed and, when known, the
 // daemon short id.
 func killLiveWorker(mcpCtx *MCPContext, sessionID string) (bool, string) {
 	// 1. Manager path — resolves grimoireID → daemon worker and kills it.
@@ -2741,21 +2741,40 @@ func killLiveWorker(mcpCtx *MCPContext, sessionID string) (bool, string) {
 		}
 	}
 	// 2. Direct daemon scan for workers the manager does not track.
+	// Identifiers only, never a display name — but ALL of them: the id
+	// the caller passed, the uuid of the session's transcript, and the
+	// links recorded when its workers were started. Matching the
+	// caller's id alone misses every quick terminal and every resumed
+	// session, and the tools built on this then report "nothing to
+	// kill" about a process that is still running — and delete_session
+	// goes on to trash a transcript the worker is still writing to.
+	identities := map[string]bool{sessionID: true}
+	var links map[string]string
+	if mcpCtx.sessionStorage != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if uuid, uerr := mcpCtx.sessionStorage.GetSessionDaemonUUID(ctx, sessionID); uerr == nil && uuid != "" {
+			identities[uuid] = true
+		}
+		if l, lerr := mcpCtx.sessionStorage.WorkerLinks(ctx); lerr == nil {
+			links = l
+		}
+		cancel()
+	}
+
 	client := &daemon.Client{Logger: mcpCtx.logger}
 	jobs, err := client.ListSessions()
 	if err != nil {
 		return false, ""
 	}
 	for _, j := range jobs {
-		// Same matcher the HTTP kill path uses: a resumed or forked
-		// worker runs under its own id and names its parent session,
-		// so comparing ids alone never finds it.
-		if api.WorkerMatchesSession(j.Name, j.SessionID, sessionID) {
-			if err := client.Remove(j.Short); err == nil {
-				return true, j.Short
-			}
-			return false, ""
+		if !(identities[j.SessionID] || identities[j.Short] ||
+			links[j.SessionID] == sessionID || links[j.Short] == sessionID) {
+			continue
 		}
+		if err := client.Remove(j.Short); err == nil {
+			return true, j.Short
+		}
+		return false, ""
 	}
 	return false, ""
 }

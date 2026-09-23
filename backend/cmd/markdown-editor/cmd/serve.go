@@ -103,6 +103,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	logger.Info("session indexes created")
 
+	// Seed worker links for sessions that were already running when the
+	// link table was introduced. Ownership is decided by these links, so
+	// without the seed such a session shows no status until restarted.
+	api.ImportLegacyWorkerLinks(ctx, sessionStorage, logger)
+
 	// Setup SessionManager (needed by both HTTP and WebSocket servers)
 	manager := claude.GetSessionManager(logger, sessionStorage, cfg.MongoDBURI, cfg.MongoDBDatabase)
 	// Automatic session cleanup disabled - user closes sessions manually

@@ -76,7 +76,7 @@ func (h *Handler) ListSessionFolders(w http.ResponseWriter, r *http.Request) {
 	// per row, and it is the only place that can answer for a session
 	// whose worker answers to a different id.
 	if jobs, jobErr := (&daemon.Client{Logger: h.logger}).ListSessions(); jobErr == nil {
-		members = attachLiveState(members, jobs)
+		members = attachLiveState(members, jobs, h.workerLinks())
 	} else {
 		h.logger.Warn("live state for folders unavailable (listing without it)", "error", jobErr)
 	}

@@ -8,24 +8,27 @@ import (
 // attachLiveState fills in the running state of each filed session from
 // the daemon's worker list.
 //
-// It exists because "is this session running" cannot be answered by id
-// alone. A resumed session's worker answers to the transcript's uuid,
-// and a fork's worker only names its parent — so a session filed under
-// one id can be very much alive under another. The sidebar read the
-// manager's listing instead, found nothing, and drew a session that was
-// mid-review as stopped.
+// It exists because "is this session running" cannot be answered by the
+// sidebar: a resumed session's worker answers to a different id than the
+// row was filed under, so the manager's listing shows nothing for it and
+// a session mid-review was drawn as stopped. The link between the two is
+// recorded when the worker starts, and is read here.
 //
-// Matching uses the shared WorkerMatchesSession against both the filed
-// id and the transcript uuid, so all three shapes resolve here rather
-// than being re-derived (differently) on the client.
-func attachLiveState(members map[string]models.SessionFolderMember, jobs []daemon.Record) map[string]models.SessionFolderMember {
+// Matching is by identifier only — the ids the session answers to, plus
+// the links recorded when its workers were started. A worker's display
+// name never decides ownership: claude picks it, rewrites it, and two
+// unrelated sessions can carry the same one.
+func attachLiveState(members map[string]models.SessionFolderMember, jobs []daemon.Record, links map[string]string) map[string]models.SessionFolderMember {
 	if len(members) == 0 || len(jobs) == 0 {
 		return members
 	}
 	for id, member := range members {
+		identities := []string{id}
+		if member.DaemonUUID != "" {
+			identities = append(identities, member.DaemonUUID)
+		}
 		for _, j := range jobs {
-			if !WorkerMatchesSession(j.Name, j.SessionID, id) &&
-				!(member.DaemonUUID != "" && WorkerMatchesSession(j.Name, j.SessionID, member.DaemonUUID)) {
+			if !workerBelongsTo(j, id, identities, links) {
 				continue
 			}
 			member.Tempo = j.Tempo

@@ -607,3 +607,53 @@ func TestListExposesTheTranscriptUUID(t *testing.T) {
 		t.Fatalf("member.daemonUuid = %q, want %q", member.DaemonUUID, workerUUID)
 	}
 }
+
+// Renaming a session writes the new name to its own record. The folder
+// listing carries a name too — a snapshot taken when the session was
+// filed — and that snapshot must not win, or a rename appears to do
+// nothing for every filed row. The snapshot exists only for sessions
+// that no longer have a record to read.
+func TestListPrefersTheCurrentNameOverTheSnapshot(t *testing.T) {
+	h := folderHandler(t)
+	folder := postFolder(t, h, "Work")
+	const sid = "global-renamed"
+
+	rec := httptest.NewRecorder()
+	h.AssignSessionFolder(rec, assignRequestNamed(folder.ID, sid, "old name"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("assign status = %d", rec.Code)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := storage.NewSessionStorage(h.db).UpsertSessionName(ctx, sid, "new name"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	if got := listFolders(t, h).Members[sid].Name; got != "new name" {
+		t.Fatalf("member name = %q, want the renamed %q", got, "new name")
+	}
+}
+
+// With no record to read, the snapshot is what keeps the row nameable.
+func TestListFallsBackToTheSnapshot(t *testing.T) {
+	h := folderHandler(t)
+	folder := postFolder(t, h, "Work")
+	const sid = "global-vanished"
+
+	rec := httptest.NewRecorder()
+	h.AssignSessionFolder(rec, assignRequestNamed(folder.ID, sid, "filed as this"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("assign status = %d", rec.Code)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := h.db.Collection("sessions").DeleteOne(ctx, bson.M{"_id": sid}); err != nil {
+		t.Fatalf("remove record: %v", err)
+	}
+
+	if got := listFolders(t, h).Members[sid].Name; got != "filed as this" {
+		t.Fatalf("member name = %q, want the snapshot %q", got, "filed as this")
+	}
+}

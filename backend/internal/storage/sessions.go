@@ -376,7 +376,19 @@ func (s *SessionStorage) CreateSessionsIndexes(ctx context.Context) error {
 		},
 	}
 
-	_, err := collection.Indexes().CreateMany(ctx, indexes)
+	if _, err := collection.Indexes().CreateMany(ctx, indexes); err != nil {
+		return err
+	}
+
+	// Worker links expire on their own. A worker id is only meaningful
+	// while that worker could still be running, and an unpruned table
+	// keeps every retired id as a chance for an unrelated future worker
+	// to be claimed — and then killed — by a session it never belonged
+	// to. A week is far longer than any worker lives.
+	_, err := s.db.Collection(workerLinksCollection).Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "linked_at", Value: 1}},
+		Options: options.Index().SetExpireAfterSeconds(7 * 24 * 60 * 60),
+	})
 	return err
 }
 
@@ -472,4 +484,93 @@ func (s *SessionStorage) GetSessionDaemonUUID(ctx context.Context, sessionID str
 		return "", fmt.Errorf("read daemon uuid for %s: %w", sessionID, err)
 	}
 	return doc.DaemonUUID, nil
+}
+
+const workerLinksCollection = "session_worker_links"
+
+// LinkWorkerToSession records that a daemon worker belongs to a session.
+//
+// Written at the one moment the link is known for certain: when we start
+// or attach the worker ourselves. Everything afterwards matches on these
+// identifiers, so nothing has to parse a worker's display name — a name
+// is chosen by claude, can change, and is not unique, which makes it
+// unfit to decide ownership.
+//
+// Both the worker's uuid and its short id are stored, because the daemon
+// is addressed by the short while its records carry the uuid.
+func (s *SessionStorage) LinkWorkerToSession(ctx context.Context, sessionID, workerUUID, workerShort string) error {
+	if sessionID == "" || (workerUUID == "" && workerShort == "") {
+		return nil
+	}
+	collection := s.db.Collection(workerLinksCollection)
+	// Both keys are attempted even if one fails: a worker reachable by
+	// only one of its ids is a half-recorded link, and the caller logs
+	// and moves on, so a silent partial write would surface later as
+	// "kill did nothing".
+	var firstErr error
+	for _, key := range []string{workerUUID, workerShort} {
+		if key == "" {
+			continue
+		}
+		_, err := collection.UpdateOne(
+			ctx,
+			bson.M{"_id": key},
+			// linked_at drives the TTL index: a worker id is only useful
+			// while that worker might still be running, and the table
+			// would otherwise grow forever — every retired short id
+			// staying a chance for a future worker to be claimed by a
+			// session it has nothing to do with.
+			bson.M{"$set": bson.M{"session_id": sessionID, "linked_at": time.Now()}},
+			options.Update().SetUpsert(true),
+		)
+		if err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("link worker %s to session %s: %w", key, sessionID, err)
+		}
+	}
+	return firstErr
+}
+
+// WorkerLinks returns the worker-id → session-id map used to decide
+// which session a running worker belongs to.
+func (s *SessionStorage) WorkerLinks(ctx context.Context) (map[string]string, error) {
+	cursor, err := s.db.Collection(workerLinksCollection).Find(ctx, bson.M{})
+	if err != nil {
+		return nil, fmt.Errorf("list worker links: %w", err)
+	}
+	defer cursor.Close(ctx)
+
+	var rows []struct {
+		ID        string `bson:"_id"`
+		SessionID string `bson:"session_id"`
+	}
+	if err := cursor.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("decode worker links: %w", err)
+	}
+	links := make(map[string]string, len(rows))
+	for _, r := range rows {
+		links[r.ID] = r.SessionID
+	}
+	return links, nil
+}
+
+// SessionIDByDaemonUUID finds the session whose transcript is the given
+// uuid, or "" when none claims it. Used to keep the worker-link table
+// keyed by SESSION ids only: a link whose value is a transcript uuid
+// would let a worker be claimed by whichever session happens to answer
+// to that uuid, which is a different session.
+func (s *SessionStorage) SessionIDByDaemonUUID(ctx context.Context, daemonUUID string) (string, error) {
+	if daemonUUID == "" {
+		return "", nil
+	}
+	var doc struct {
+		ID string `bson:"_id"`
+	}
+	err := s.db.Collection(sessionsCollection).FindOne(ctx, bson.M{"daemon_uuid": daemonUUID}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("find session by daemon uuid %s: %w", daemonUUID, err)
+	}
+	return doc.ID, nil
 }

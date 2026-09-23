@@ -565,19 +565,24 @@ func (h *Handler) stopWorker(sessionID string) {
 	// that aren't in manager.sessions — without this, manager.Close
 	// is a no-op and the worker stays alive, so the row re-appears on
 	// the next sidebar poll.
-	identities := h.sessionIdentities(sessionID)
 	go func() {
+		// Read inside the goroutine: these are two Mongo round trips and
+		// the doc comment above promises the HTTP handler never waits on
+		// shutdown. Doing them first made a kill request block for
+		// seconds before returning.
+		identities := h.sessionIdentities(sessionID)
+		links := h.workerLinks()
 		client := &daemon.Client{Logger: h.logger}
 		jobs, err := client.ListSessions()
 		if err != nil {
 			return
 		}
 		for _, j := range jobs {
-			// Every id this session is reachable under, not just the one
-			// the caller used: after a resume the worker answers to the
-			// transcript's uuid, and matching only the caller's id left
-			// the worker running while kill reported success.
-			if !WorkerMatchesAnyIdentity(j.Name, j.SessionID, identities) {
+			// Identifiers only — the ids this session answers to, plus
+			// the links recorded when its workers were started. A
+			// worker's display name is cosmetic and cannot decide
+			// ownership.
+			if !workerBelongsTo(j, sessionID, identities, links) {
 				continue
 			}
 			if rmErr := client.Remove(j.Short); rmErr != nil {
@@ -647,4 +652,21 @@ func (h *Handler) sessionIdentities(sessionID string) []string {
 		ids = append(ids, uuid)
 	}
 	return ids
+}
+
+// workerLinks loads the worker-id → session-id map recorded when workers
+// were started. Empty on failure, which only means ownership falls back
+// to the session's own identifiers.
+func (h *Handler) workerLinks() map[string]string {
+	if h.db == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	links, err := storage.NewSessionStorage(h.db).WorkerLinks(ctx)
+	if err != nil {
+		h.logger.Warn("read worker links", "error", err)
+		return nil
+	}
+	return links
 }

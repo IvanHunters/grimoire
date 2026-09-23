@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/ivanohotnikov/markdown-editor/internal/api"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/daemon"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/discovery"
@@ -643,6 +642,22 @@ resumeResolved:
 					slog.Any("error", err))
 			}
 		}(msg.SessionID, session.DaemonUUID)
+	}
+
+	// Record the worker link here, where EVERY path that produces a
+	// worker converges — spawn, resume and attach alike. Recording it
+	// only on spawn left resumed workers unrecorded, so the next
+	// reconnect could not find them and started yet another worker,
+	// each one unrecorded in turn.
+	if h.sessionStorage != nil && (session.DaemonUUID != "" || session.DaemonShort != "") {
+		go func(handle, uuid, short string) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := h.sessionStorage.LinkWorkerToSession(ctx, handle, uuid, short); err != nil {
+				h.logger.Warn("record worker link (non-fatal)",
+					slog.String("session_id", handle), slog.Any("error", err))
+			}
+		}(msg.SessionID, session.DaemonUUID, session.DaemonShort)
 	}
 
 	// Send success response
@@ -1468,12 +1483,22 @@ func (h *Handler) liveWorkerForSession(sessionID string) string {
 	if err != nil {
 		return ""
 	}
+	links, linkErr := h.sessionStorage.WorkerLinks(ctx)
+	if linkErr != nil {
+		h.logger.Warn("read worker links", slog.Any("error", linkErr))
+	}
+	// Both ids this session answers to. A recorded link may point at
+	// either: one written when we started the worker names the session,
+	// while one recovered for a pre-existing worker names the transcript
+	// it continues. Comparing against only one of them missed the
+	// worker and started another beside it, every single reconnect.
+	identities := map[string]bool{sessionID: true, uuid: true}
 	for _, j := range jobs {
-		// Matched by name as well: a resume child runs under its own id
-		// and only names the transcript it continues, so comparing ids
-		// missed it — and the miss spawned a second, empty worker
-		// beside the one already running.
-		if api.WorkerMatchesAnyIdentity(j.Name, j.SessionID, []string{uuid}) {
+		// Identifiers only: the worker's own ids, or a link recorded for
+		// it. A worker's display name is cosmetic and says nothing
+		// reliable about whose it is.
+		if identities[j.SessionID] || identities[j.Short] ||
+			identities[links[j.SessionID]] || identities[links[j.Short]] {
 			return j.SessionID
 		}
 	}

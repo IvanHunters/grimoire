@@ -183,6 +183,9 @@ type SessionStorage interface {
 	// UpsertSessionDaemonUUID records where a session's transcript is
 	// written, refusing a uuid that is already another session's own id.
 	UpsertSessionDaemonUUID(ctx context.Context, sessionID, daemonUUID string) error
+	// LinkWorkerToSession records which session a daemon worker belongs
+	// to, by identifier, so nothing downstream has to read its name.
+	LinkWorkerToSession(ctx context.Context, sessionID, workerUUID, workerShort string) error
 	GetSession(ctx context.Context, sessionID string) (*models.ClaudeSession, error)
 	UpdateSessionStatus(ctx context.Context, sessionID string, status string) error
 	UpdateSessionActivity(ctx context.Context, sessionID string) error
@@ -1049,6 +1052,16 @@ func (m *SessionManager) GetOrCreate(sessionID string, dangerousMode bool, worki
 		if newSession.DaemonUUID != "" && newSession.DaemonUUID != newSession.ID {
 			if err := m.storage.UpsertSessionDaemonUUID(ctx, newSession.ID, newSession.DaemonUUID); err != nil {
 				m.logger.Warn("record transcript reference (non-fatal)",
+					slog.String("session_id", newSession.ID), slog.Any("error", err))
+			}
+		}
+		// Record the worker by identifier while we still know it for
+		// certain. Everything downstream (kill, liveness, the spawn
+		// guard) then matches on ids instead of reading the worker's
+		// display name, which claude owns and may reuse.
+		if newSession.DaemonUUID != "" || newSession.DaemonShort != "" {
+			if err := m.storage.LinkWorkerToSession(ctx, newSession.ID, newSession.DaemonUUID, newSession.DaemonShort); err != nil {
+				m.logger.Warn("record worker link (non-fatal)",
 					slog.String("session_id", newSession.ID), slog.Any("error", err))
 			}
 		}

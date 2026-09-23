@@ -65,14 +65,16 @@ func (h *Handler) SessionTranscriptRef(w http.ResponseWriter, r *http.Request) {
 	// the user to a read-only transcript of a session they could have
 	// simply resumed talking to.
 	hasLiveWorker := false
+	identities := []string{sessionID}
+	if uuid != "" {
+		identities = append(identities, uuid)
+	}
+	links := h.workerLinks()
 	if jobs, jobErr := (&daemon.Client{Logger: h.logger}).ListSessions(); jobErr == nil {
 		for _, j := range jobs {
-			// Matched against the transcript uuid as well as the id the
-			// row carries: a resumed session runs under the former while
-			// the sidebar still addresses it by the latter, and checking
-			// only the id reported this running session as stopped.
-			if WorkerMatchesSession(j.Name, j.SessionID, sessionID) ||
-				(uuid != "" && WorkerMatchesSession(j.Name, j.SessionID, uuid)) {
+			// Identifiers only: the ids this session answers to, plus
+			// the links recorded when its workers were started.
+			if workerBelongsTo(j, sessionID, identities, links) {
 				hasLiveWorker = true
 				break
 			}
