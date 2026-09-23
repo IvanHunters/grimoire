@@ -8,6 +8,7 @@ import type { ClaudeSession } from '../../types/claude'
 import { SessionStatusPill, formatSessionAge, formatSessionDate } from './SessionStatusPill'
 import { getOpenSessions, subscribeOpenSessions } from '../../utils/openSessions'
 import { folderTint } from '../../utils/folderTint'
+import { killableSessions } from '../../utils/killable'
 
 /**
  * ClaudeSessionsPanel renders the "Claude Sessions" section that lives
@@ -539,6 +540,35 @@ export function ClaudeSessionsPanel({
     return items
   }
 
+  // Stops every live worker in a folder, leaving the memberships alone:
+  // the sessions stay exactly where they were filed, just not running.
+  // Rows with no worker to stop (already stopped, or filed but no longer
+  // reachable) are skipped rather than sent a pointless request.
+  const killFolderSessions = async (folder: SessionFolder) => {
+    const killable = killableSessions(folderContents(folder.id))
+    if (killable.length === 0) {
+      alert(`В папке «${folder.name}» нет запущенных сессий`)
+      return
+    }
+    if (!window.confirm(
+      `Остановить ${killable.length} сессий в папке «${folder.name}»?\n` +
+      'Сессии останутся в папке, их история сохранится.',
+    )) return
+
+    // One failure must not abort the rest: these are independent workers,
+    // and a half-killed folder with no word about which half is worse
+    // than either outcome.
+    const results = await Promise.allSettled(
+      killable.map((session) => sessionsAPI.killSession(session.id)),
+    )
+    const failed = results.filter((r) => r.status === 'rejected')
+    if (failed.length > 0) {
+      console.error('some sessions could not be killed', failed)
+      alert(`Не удалось остановить ${failed.length} из ${killable.length} сессий`)
+    }
+    window.dispatchEvent(new CustomEvent('claude-sessions-refresh'))
+  }
+
   const handleFolderContextMenu = (e: React.MouseEvent, folder: SessionFolder) => {
     e.preventDefault()
     e.stopPropagation()
@@ -550,6 +580,7 @@ export function ClaudeSessionsPanel({
         { text: 'Новая сессия здесь', icon: 'plus', action: () => createSessionInFolder(folder) },
         { text: 'Открыть папку', icon: 'folder-open', action: () => setActiveFolderId(folder.id) },
         { text: 'Переименовать', icon: 'edit', action: () => renameFolder(folder) },
+        { text: 'Кильнуть все сессии', icon: 'ban', danger: true, action: () => killFolderSessions(folder) },
         { text: 'Удалить папку', icon: 'trash', danger: true, action: () => deleteFolder(folder) },
       ],
     })

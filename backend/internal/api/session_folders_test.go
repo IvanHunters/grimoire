@@ -543,3 +543,38 @@ func TestSnapshotIgnoresAnIdShapedName(t *testing.T) {
 		}
 	}
 }
+
+// Killing sessions from a folder must leave the folder itself intact:
+// the user asked for them to be stopped, not unfiled. Nothing in the
+// kill path should touch membership, and this pins that so a future
+// change to KillSession cannot quietly empty a folder.
+func TestKillingASessionLeavesItInItsFolder(t *testing.T) {
+	h := folderHandler(t)
+	folder := postFolder(t, h, "Work")
+	const sid = "global-infolder"
+
+	rec := httptest.NewRecorder()
+	h.AssignSessionFolder(rec, assignRequestNamed(folder.ID, sid, "a session"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("assign status = %d", rec.Code)
+	}
+
+	r := chi.NewRouter()
+	RegisterSessionKillRoute(r, h)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/sessions/"+sid+"/kill", nil))
+	if rec.Code != http.StatusNoContent && rec.Code != http.StatusOK {
+		t.Fatalf("kill status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+
+	member, still := listFolders(t, h).Members[sid]
+	if !still {
+		t.Fatal("killing the session removed it from its folder")
+	}
+	if member.FolderID != folder.ID {
+		t.Fatalf("folder id = %q, want %q", member.FolderID, folder.ID)
+	}
+	if member.Name != "a session" {
+		t.Fatalf("name = %q, want the snapshot to survive the kill", member.Name)
+	}
+}
