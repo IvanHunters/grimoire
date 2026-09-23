@@ -1084,6 +1084,17 @@ export function ClaudeSessionsPanel({
       let hasTranscript = true
       try {
         const ref = await sessionsAPI.transcriptRef(session.id)
+        // The row looked stopped, but the daemon still has a worker for
+        // it — the manager's listing simply lost track of it, which is
+        // routine after a backend restart. It is a running conversation,
+        // possibly one blocked waiting for an answer, so attach to it
+        // instead of showing a read-only transcript with a Continue
+        // button that only re-attaches anyway.
+        if (ref.hasLiveWorker) {
+          onAttachToSession?.(session.id, sessionName)
+          if (isMobile) onMobileClose?.()
+          return
+        }
         if (ref.daemonUuid) transcriptId = ref.daemonUuid
         hasTranscript = ref.hasTranscript
       } catch (err) {

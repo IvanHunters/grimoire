@@ -165,13 +165,21 @@ export const sessionsAPI = {
   // the worker's own uuid; the backend records that mapping so a stopped
   // session can still be opened. An empty daemonUuid means no mapping —
   // normal for a session addressed by its own uuid.
-  transcriptRef: async (sessionId: string): Promise<{ daemonUuid: string; hasTranscript: boolean }> => {
-    const response = await apiClient.get<{ sessionId: string; daemonUuid: string; hasTranscript: boolean }>(
-      `/sessions/${encodeURIComponent(sessionId)}/transcript-ref`,
-    )
+  transcriptRef: async (
+    sessionId: string,
+  ): Promise<{ daemonUuid: string; hasTranscript: boolean; hasLiveWorker: boolean }> => {
+    const response = await apiClient.get<{
+      sessionId: string
+      daemonUuid: string
+      hasTranscript: boolean
+      hasLiveWorker: boolean
+    }>(`/sessions/${encodeURIComponent(sessionId)}/transcript-ref`)
     return {
       daemonUuid: response.data.daemonUuid || '',
       hasTranscript: Boolean(response.data.hasTranscript),
+      // Asked of the daemon, so it stays true for a session the
+      // manager's listing lost track of after a restart.
+      hasLiveWorker: Boolean(response.data.hasLiveWorker),
     }
   },
 

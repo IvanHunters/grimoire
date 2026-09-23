@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/ivanohotnikov/markdown-editor/internal/claude/daemon"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/discovery"
 
 	"github.com/go-chi/chi/v5"
@@ -57,10 +58,27 @@ func (h *Handler) SessionTranscriptRef(w http.ResponseWriter, r *http.Request) {
 		hasTranscript = true
 	}
 
+	// Whether a worker is RUNNING is asked of the daemon, not of the
+	// manager's listing: after a backend restart the listing can lose
+	// track of a session whose worker is very much alive (and possibly
+	// blocked waiting for an answer). Judging by the listing alone sent
+	// the user to a read-only transcript of a session they could have
+	// simply resumed talking to.
+	hasLiveWorker := false
+	if jobs, jobErr := (&daemon.Client{Logger: h.logger}).ListSessions(); jobErr == nil {
+		for _, j := range jobs {
+			if WorkerMatchesSession(j.Name, j.SessionID, sessionID) {
+				hasLiveWorker = true
+				break
+			}
+		}
+	}
+
 	writeJSON(w, map[string]any{
 		"sessionId":     sessionID,
 		"daemonUuid":    uuid,
 		"hasTranscript": hasTranscript,
+		"hasLiveWorker": hasLiveWorker,
 	})
 }
 
