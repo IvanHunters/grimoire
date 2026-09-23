@@ -57,12 +57,13 @@ func (s *MongoStorage) ListSessionFolderMembers(ctx context.Context) (map[string
 		return nil, fmt.Errorf("decode session folder members: %w", err)
 	}
 	members := make(map[string]models.SessionFolderMember, len(rows))
+	// Every member is looked up, not only the unnamed ones: the
+	// transcript uuid lives on the session record and the sidebar needs
+	// it for all of them to tell a running session from a stopped one.
 	missing := make([]string, 0, len(rows))
 	for _, r := range rows {
 		members[r.SessionID] = r
-		if r.Name == "" {
-			missing = append(missing, r.SessionID)
-		}
+		missing = append(missing, r.SessionID)
 	}
 	// Memberships written before the snapshot existed carry no name, and
 	// their session may already be unreachable through every listing the
@@ -91,6 +92,7 @@ func (s *MongoStorage) fillMemberNames(ctx context.Context, members map[string]m
 		ID         string `bson:"_id"`
 		Name       string `bson:"name"`
 		WorkingDir string `bson:"working_dir"`
+		DaemonUUID string `bson:"daemon_uuid"`
 	}
 	if err := cursor.All(ctx, &known); err != nil {
 		return fmt.Errorf("decode names for folder members: %w", err)
@@ -106,6 +108,7 @@ func (s *MongoStorage) fillMemberNames(ctx context.Context, members map[string]m
 		if member.Cwd == "" {
 			member.Cwd = k.WorkingDir
 		}
+		member.DaemonUUID = k.DaemonUUID
 		members[k.ID] = member
 	}
 	return nil

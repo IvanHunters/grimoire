@@ -26,9 +26,14 @@ type SessionFolder struct {
 // live, by-project and the archive shelf — and then the folder holds the
 // only remaining record of what the user put there.
 type SessionFolderMember struct {
-	SessionID string    `json:"sessionId" bson:"_id"`
-	FolderID  string    `json:"folderId" bson:"folder_id"`
-	Name      string    `json:"name,omitempty" bson:"name,omitempty"`
-	Cwd       string    `json:"cwd,omitempty" bson:"cwd,omitempty"`
-	AddedAt   time.Time `json:"addedAt" bson:"added_at"`
+	SessionID string `json:"sessionId" bson:"_id"`
+	FolderID  string `json:"folderId" bson:"folder_id"`
+	Name      string `json:"name,omitempty" bson:"name,omitempty"`
+	// DaemonUUID is where this session's transcript lives when that
+	// differs from its id. The sidebar needs it up front, not on click:
+	// a row whose worker runs under this uuid is a LIVE session, and
+	// without it such a row is drawn as stopped.
+	DaemonUUID string    `json:"daemonUuid,omitempty" bson:"-"`
+	Cwd        string    `json:"cwd,omitempty" bson:"cwd,omitempty"`
+	AddedAt    time.Time `json:"addedAt" bson:"added_at"`
 }

@@ -868,6 +868,19 @@ export function ClaudeSessionsPanel({
     ...stored.filter((e) => !listedIds.has(e.sessionId)).map(s2c),
   ])
   const knownById = new Map(everySession.map((s) => [s.id, s]))
+  // A filed session can be running under its transcript's uuid rather
+  // than under the id it was filed as — that is what a resume does. The
+  // two are the same conversation, so the filed row takes the live
+  // session's state (it stops looking stopped) and the live row is not
+  // listed separately (it stopped being a second copy of the same work).
+  const liveByTranscript = new Map<string, ClaudeSession>()
+  for (const s of sessions) liveByTranscript.set(s.id, s)
+  const absorbedLiveIds = new Set<string>()
+  const liveFormOf = (sessionId: string): ClaudeSession | undefined => {
+    const uuid = folderMembers[sessionId]?.daemonUuid
+    if (!uuid || uuid === sessionId) return undefined
+    return liveByTranscript.get(uuid)
+  }
   // What the sidebar knows about a session right now, used as the
   // snapshot stored alongside a new membership.
   const sessionSnapshot = (sessionId: string) => {
@@ -882,8 +895,12 @@ export function ClaudeSessionsPanel({
   // from the name captured when it was filed and marked missing.
   const sessionsByFolder = new Map<string, PanelSession[]>()
   for (const [sessionId, member] of Object.entries(folderMembers)) {
+    const alive = liveFormOf(sessionId)
+    if (alive) absorbedLiveIds.add(alive.id)
     const found = knownById.get(sessionId)
-    const row: PanelSession = found ?? {
+    const row: PanelSession = alive
+      ? { ...alive, id: sessionId, name: member.name || alive.name }
+      : found ?? {
       id: sessionId,
       name: member.name || sessionId.slice(0, 8),
       workingDir: member.cwd || '',
@@ -972,7 +989,9 @@ export function ClaudeSessionsPanel({
         rows.push({ kind: 'session', session: s, inFolder: true })
       }
     }
-    const unfiled = orderedSessions.filter((s) => !filed.has(s.id))
+    // A live row already shown inside a folder (under the id it was
+    // filed as) must not appear again here: it is the same session.
+    const unfiled = orderedSessions.filter((s) => !filed.has(s.id) && !absorbedLiveIds.has(s.id))
     // The "без папки" label is only worth its line when folders exist
     // AND something is actually filed — otherwise it labels the whole
     // list and says nothing.
@@ -1084,6 +1103,14 @@ export function ClaudeSessionsPanel({
       let hasTranscript = true
       try {
         const ref = await sessionsAPI.transcriptRef(session.id)
+        // Attach to the id the worker actually runs under. Attaching to
+        // the filed id instead starts a SECOND worker beside the one
+        // already doing the work.
+        if (ref.hasLiveWorker && ref.daemonUuid && ref.daemonUuid !== session.id) {
+          onAttachToSession?.(ref.daemonUuid, sessionName)
+          if (isMobile) onMobileClose?.()
+          return
+        }
         // The row looked stopped, but the daemon still has a worker for
         // it — the manager's listing simply lost track of it, which is
         // routine after a backend restart. It is a running conversation,

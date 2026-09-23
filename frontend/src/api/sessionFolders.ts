@@ -19,6 +19,13 @@ export interface SessionFolderMember {
   folderId: string
   name?: string
   cwd?: string
+  /**
+   * Where this session's transcript lives, when that differs from its
+   * id. A worker running under THIS uuid is this session running: the
+   * sidebar needs that up front, or a working session is drawn as
+   * stopped and clicking it opens a read-only transcript.
+   */
+  daemonUuid?: string
   addedAt: string
 }
 

@@ -67,7 +67,12 @@ func (h *Handler) SessionTranscriptRef(w http.ResponseWriter, r *http.Request) {
 	hasLiveWorker := false
 	if jobs, jobErr := (&daemon.Client{Logger: h.logger}).ListSessions(); jobErr == nil {
 		for _, j := range jobs {
-			if WorkerMatchesSession(j.Name, j.SessionID, sessionID) {
+			// Matched against the transcript uuid as well as the id the
+			// row carries: a resumed session runs under the former while
+			// the sidebar still addresses it by the latter, and checking
+			// only the id reported this running session as stopped.
+			if WorkerMatchesSession(j.Name, j.SessionID, sessionID) ||
+				(uuid != "" && WorkerMatchesSession(j.Name, j.SessionID, uuid)) {
 				hasLiveWorker = true
 				break
 			}

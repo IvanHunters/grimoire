@@ -18,6 +18,7 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 
 	"github.com/ivanohotnikov/markdown-editor/internal/models"
+	"github.com/ivanohotnikov/markdown-editor/internal/storage"
 )
 
 func TestNormalizeFolderName(t *testing.T) {
@@ -576,5 +577,33 @@ func TestKillingASessionLeavesItInItsFolder(t *testing.T) {
 	}
 	if member.Name != "a session" {
 		t.Fatalf("name = %q, want the snapshot to survive the kill", member.Name)
+	}
+}
+
+// The sidebar has to know a session's transcript uuid BEFORE the user
+// clicks: a filed row whose worker runs under that uuid is a live
+// session, and drawing it as stopped is what sent the user to a
+// read-only transcript of work that was still going.
+func TestListExposesTheTranscriptUUID(t *testing.T) {
+	h := folderHandler(t)
+	folder := postFolder(t, h, "Work")
+	const handle = "4c8b5aa2-45ec-4d46-84c2-21d02bca1238"
+	const workerUUID = "bc0e25c3-2f5e-4e83-90e8-2ae5d4126eb0"
+
+	rec := httptest.NewRecorder()
+	h.AssignSessionFolder(rec, assignRequestNamed(folder.ID, handle, "4386 коzi ревью пр"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("assign status = %d", rec.Code)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := storage.NewSessionStorage(h.db).UpsertSessionDaemonUUID(ctx, handle, workerUUID); err != nil {
+		t.Fatalf("persist uuid: %v", err)
+	}
+
+	member := listFolders(t, h).Members[handle]
+	if member.DaemonUUID != workerUUID {
+		t.Fatalf("member.daemonUuid = %q, want %q", member.DaemonUUID, workerUUID)
 	}
 }
