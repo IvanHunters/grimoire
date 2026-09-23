@@ -388,17 +388,43 @@ func (s *SessionStorage) UpsertSessionDaemonUUID(ctx context.Context, sessionID,
 	if owned > 0 {
 		return nil
 	}
+	// FILL, never overwrite. This is a record of where the session's
+	// history is, not a cache of the last worker seen: if a click
+	// accidentally spawns a fresh worker, letting its uuid replace the
+	// pointer makes the real transcript unreachable and the row opens
+	// blank again — which is exactly how a set of already-restored links
+	// was lost once. A pointer is replaced only by RemoveSessionDaemonUUID.
 	_, err = collection.UpdateOne(
 		ctx,
-		bson.M{"_id": sessionID},
+		bson.M{"_id": sessionID, "$or": []bson.M{
+			{"daemon_uuid": bson.M{"$exists": false}},
+			{"daemon_uuid": ""},
+		}},
 		bson.M{
 			"$set":         bson.M{"daemon_uuid": daemonUUID, "updated_at": time.Now()},
 			"$setOnInsert": bson.M{"created_at": time.Now()},
 		},
 		options.Update().SetUpsert(true),
 	)
+	if mongo.IsDuplicateKeyError(err) {
+		// The upsert raced a record that already has a pointer; that
+		// pointer is the one to keep, so this is success, not failure.
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("record daemon uuid for %s: %w", sessionID, err)
+	}
+	return nil
+}
+
+// RemoveSessionDaemonUUID clears the pointer, for when it is known to be
+// wrong. Writing a new one over an existing pointer is refused, so this
+// is the only way to change it.
+func (s *SessionStorage) RemoveSessionDaemonUUID(ctx context.Context, sessionID string) error {
+	_, err := s.db.Collection(sessionsCollection).UpdateOne(
+		ctx, bson.M{"_id": sessionID}, bson.M{"$unset": bson.M{"daemon_uuid": ""}})
+	if err != nil {
+		return fmt.Errorf("clear daemon uuid for %s: %w", sessionID, err)
 	}
 	return nil
 }

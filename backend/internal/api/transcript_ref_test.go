@@ -234,3 +234,34 @@ func TestMappingAcceptsAnUnclaimedTranscript(t *testing.T) {
 		t.Fatalf("mapping = %q, want %q", got, workerUUID)
 	}
 }
+
+// The mapping is a record of where a session's history IS, not a cache
+// of the last worker seen. When a click accidentally spawns a fresh
+// worker — which is what happens if the attach misses — that worker's
+// uuid must not replace the pointer to the real transcript, or the
+// history becomes unreachable and the row opens blank again.
+func TestMappingIsNotOverwrittenByALaterWorker(t *testing.T) {
+	h := folderHandler(t)
+	const handle = "4c8b5aa2-45ec-4d46-84c2-21d02bca1238"
+	const realTranscript = "bc0e25c3-2f5e-4e83-90e8-2ae5d4126eb0"
+	const freshEmptyWorker = "bfd1a487-e5f0-0000-0000-000000000000"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ss := storage.NewSessionStorage(h.db)
+
+	if err := ss.UpsertSessionDaemonUUID(ctx, handle, realTranscript); err != nil {
+		t.Fatalf("first write: %v", err)
+	}
+	if err := ss.UpsertSessionDaemonUUID(ctx, handle, freshEmptyWorker); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
+
+	got, err := ss.GetSessionDaemonUUID(ctx, handle)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if got != realTranscript {
+		t.Fatalf("mapping = %q, want the original %q kept", got, realTranscript)
+	}
+}
