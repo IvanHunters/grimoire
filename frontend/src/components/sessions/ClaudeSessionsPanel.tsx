@@ -7,6 +7,7 @@ import { tasksAPI } from '../../api/tasks'
 import type { ClaudeSession } from '../../types/claude'
 import { SessionStatusPill, formatSessionAge, formatSessionDate } from './SessionStatusPill'
 import { getOpenSessions, subscribeOpenSessions } from '../../utils/openSessions'
+import { folderTint } from '../../utils/folderTint'
 
 /**
  * ClaudeSessionsPanel renders the "Claude Sessions" section that lives
@@ -868,6 +869,21 @@ export function ClaudeSessionsPanel({
     else sessionsByFolder.set(member.folderId, [row])
   }
   const folderContents = (folderId: string) => sessionsByFolder.get(folderId) ?? []
+  // Counts the states in a folder for folderTint, which turns them into
+  // the proportional wash shown on the chip and the section header.
+  const folderTintFor = (contents: PanelSession[]): string | undefined => {
+    let needs = 0
+    let working = 0
+    let ready = 0
+    for (const session of contents) {
+      if (needsYou(session)) needs += 1
+      else if (isWorking(session)) working += 1
+      else if (isReady(session)) ready += 1
+    }
+    // Everything else — stopped, or filed but no longer reachable.
+    const other = contents.length - needs - working - ready
+    return folderTint({ needs, working, ready, other })
+  }
   // With a text query, rank NAME matches above content-only matches so an
   // exact title hit ("Ignite Client…") sits on top and a session that
   // merely mentions the term in its transcript (a weak content hit) sinks
@@ -1118,7 +1134,9 @@ export function ClaudeSessionsPanel({
               {folders.map((folder) => {
                 // Counted from the same list the rows come from, so a
                 // killed session is either in both or in neither.
-                const count = folderContents(folder.id).length
+                const contents = folderContents(folder.id)
+                const count = contents.length
+                const tint = folderTintFor(contents)
                 return (
                   <button
                     key={folder.id}
@@ -1132,12 +1150,16 @@ export function ClaudeSessionsPanel({
                     onDragLeave={() => setDragOverFolderId((cur) => (cur === folder.id ? null : cur))}
                     onDrop={(e) => handleFolderDrop(e, folder.id)}
                     title={`${folder.name} — ${count} сессий. Клик: показать только её (ещё раз — назад ко всем). Перетащите сюда сессию, чтобы положить её в папку.`}
+                    // The tint is a background, the selection is a
+                    // border: layering them keeps "what is in here" and
+                    // "is this the open one" readable at the same time.
+                    style={dragOverFolderId === folder.id ? undefined : { background: tint }}
                     className={`flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
                       dragOverFolderId === folder.id
                         ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/50'
                         : activeFolderId === folder.id
-                          ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
-                          : 'text-slate-500 border-white/[0.06] hover:text-slate-300 hover:border-white/[0.12]'
+                          ? 'text-purple-200 border-purple-400/60'
+                          : 'text-slate-400 border-white/[0.06] hover:text-slate-200 hover:border-white/[0.12]'
                     }`}
                   >
                     <Folder className="w-2.5 h-2.5" />
@@ -1190,6 +1212,11 @@ export function ClaudeSessionsPanel({
                         onDragLeave={() => setDragOverFolderId((cur) => (cur === row.folder.id ? null : cur))}
                         onDrop={(e) => handleFolderDrop(e, row.folder.id)}
                         title="Перетащите сюда сессию, чтобы положить её в папку"
+                        style={
+                          dragOverFolderId === row.folder.id
+                            ? undefined
+                            : { background: folderTintFor(folderContents(row.folder.id)) }
+                        }
                         className={`flex items-center gap-1 px-1 pt-1.5 pb-0.5 cursor-pointer group/folder rounded ${
                           dragOverFolderId === row.folder.id ? 'bg-cyan-500/10 ring-1 ring-cyan-500/40' : ''
                         }`}
