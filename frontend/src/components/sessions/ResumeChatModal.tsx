@@ -117,6 +117,13 @@ function ResumeChatModal({ visible, onClose, sessionId, sessionName, resumeFrom,
       <div className="relative z-10 flex-1 min-h-0 flex flex-col">
         <TerminalChat
           ref={terminalRef}
+          // Remount when the target changes. The terminal's websocket
+          // fixes its parameters on the FIRST connect and resends that
+          // snapshot on every reconnect, so without a key React reuses
+          // the component and the panel stays attached to whichever
+          // session was opened first — clicking other rows then appears
+          // to do nothing.
+          key={`${sessionId}-${resumeFrom ?? ''}-${mode}`}
           sessionId={sessionId}
           sessionName={sessionName}
           dangerousMode={true}
