@@ -26,6 +26,18 @@ export interface SessionFolderMember {
    * stopped and clicking it opens a read-only transcript.
    */
   daemonUuid?: string
+  /**
+   * Live state of the worker running this session, resolved by the
+   * backend. Present only while something is actually running, and it
+   * covers the case the sidebar cannot see on its own: a worker that
+   * answers to a different id than the one the session was filed under.
+   */
+  tempo?: string
+  state?: string
+  detail?: string
+  needs?: string
+  /** The id the worker answers to — attach to THIS, not to the filed id. */
+  liveSessionId?: string
   addedAt: string
 }
 

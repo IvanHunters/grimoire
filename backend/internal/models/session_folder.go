@@ -33,7 +33,19 @@ type SessionFolderMember struct {
 	// differs from its id. The sidebar needs it up front, not on click:
 	// a row whose worker runs under this uuid is a LIVE session, and
 	// without it such a row is drawn as stopped.
-	DaemonUUID string    `json:"daemonUuid,omitempty" bson:"-"`
-	Cwd        string    `json:"cwd,omitempty" bson:"cwd,omitempty"`
-	AddedAt    time.Time `json:"addedAt" bson:"added_at"`
+	DaemonUUID string `json:"daemonUuid,omitempty" bson:"-"`
+	// Live state of the worker running this session, if any. Resolved
+	// here rather than left to the sidebar: a resumed session's worker
+	// answers to a different id than the one the session was filed
+	// under, so the sidebar's own listing shows no state for it and
+	// draws a working session as stopped.
+	Tempo  string `json:"tempo,omitempty" bson:"-"`
+	State  string `json:"state,omitempty" bson:"-"`
+	Detail string `json:"detail,omitempty" bson:"-"`
+	Needs  string `json:"needs,omitempty" bson:"-"`
+	// LiveSessionID is the id the worker actually answers to. Attaching
+	// to anything else starts a SECOND worker beside the running one.
+	LiveSessionID string    `json:"liveSessionId,omitempty" bson:"-"`
+	Cwd           string    `json:"cwd,omitempty" bson:"cwd,omitempty"`
+	AddedAt       time.Time `json:"addedAt" bson:"added_at"`
 }

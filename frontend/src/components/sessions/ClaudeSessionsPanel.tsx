@@ -873,13 +873,15 @@ export function ClaudeSessionsPanel({
   // two are the same conversation, so the filed row takes the live
   // session's state (it stops looking stopped) and the live row is not
   // listed separately (it stopped being a second copy of the same work).
-  const liveByTranscript = new Map<string, ClaudeSession>()
-  for (const s of sessions) liveByTranscript.set(s.id, s)
+  // Which live row (if any) is the same conversation as a filed row.
+  // The backend answers this per member, because only it can match a
+  // worker that answers to a different id than the session was filed
+  // under; the id it reports is also the one to attach to.
   const absorbedLiveIds = new Set<string>()
-  const liveFormOf = (sessionId: string): ClaudeSession | undefined => {
-    const uuid = folderMembers[sessionId]?.daemonUuid
-    if (!uuid || uuid === sessionId) return undefined
-    return liveByTranscript.get(uuid)
+  for (const member of Object.values(folderMembers)) {
+    if (member.liveSessionId && member.liveSessionId !== member.sessionId) {
+      absorbedLiveIds.add(member.liveSessionId)
+    }
   }
   // What the sidebar knows about a session right now, used as the
   // snapshot stored alongside a new membership.
@@ -895,11 +897,25 @@ export function ClaudeSessionsPanel({
   // from the name captured when it was filed and marked missing.
   const sessionsByFolder = new Map<string, PanelSession[]>()
   for (const [sessionId, member] of Object.entries(folderMembers)) {
-    const alive = liveFormOf(sessionId)
-    if (alive) absorbedLiveIds.add(alive.id)
     const found = knownById.get(sessionId)
-    const row: PanelSession = alive
-      ? { ...alive, id: sessionId, name: member.name || alive.name }
+    // A running session shows its state even when the row was filed
+    // under an id the worker no longer answers to — that mismatch is
+    // exactly what made working sessions look stopped.
+    const live = member.state || member.tempo
+      ? { state: member.state, tempo: member.tempo, detail: member.detail, needs: member.needs }
+      : undefined
+    const row: PanelSession = live
+      ? { ...(found ?? {
+          id: sessionId,
+          name: member.name || sessionId.slice(0, 8),
+          workingDir: member.cwd || '',
+          dangerousMode: false,
+          messages: [],
+          isActive: false,
+          initialized: true,
+          createdAt: member.addedAt,
+          lastActivity: member.addedAt,
+        }), ...live, id: sessionId, name: member.name || found?.name || sessionId.slice(0, 8) }
       : found ?? {
       id: sessionId,
       name: member.name || sessionId.slice(0, 8),
@@ -1103,11 +1119,13 @@ export function ClaudeSessionsPanel({
       let hasTranscript = true
       try {
         const ref = await sessionsAPI.transcriptRef(session.id)
-        // Attach to the id the worker actually runs under. Attaching to
+        // Attach to the id the worker actually answers to. Attaching to
         // the filed id instead starts a SECOND worker beside the one
-        // already doing the work.
-        if (ref.hasLiveWorker && ref.daemonUuid && ref.daemonUuid !== session.id) {
-          onAttachToSession?.(ref.daemonUuid, sessionName)
+        // already doing the work. The folder listing already resolved
+        // that id; the lookup is the fallback for rows outside folders.
+        const workerId = folderMembers[session.id]?.liveSessionId || ref.daemonUuid
+        if (ref.hasLiveWorker && workerId && workerId !== session.id) {
+          onAttachToSession?.(workerId, sessionName)
           if (isMobile) onMobileClose?.()
           return
         }

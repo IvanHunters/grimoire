@@ -12,6 +12,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/ivanohotnikov/markdown-editor/internal/claude/daemon"
+
 	"github.com/ivanohotnikov/markdown-editor/internal/models"
 	"github.com/ivanohotnikov/markdown-editor/internal/storage"
 )
@@ -69,6 +71,16 @@ func (h *Handler) ListSessionFolders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to list session folder members", http.StatusInternalServerError)
 		return
 	}
+	// Fold in what the daemon says is running. One call per listing, and
+	// the listing is loaded rarely — far cheaper than the sidebar asking
+	// per row, and it is the only place that can answer for a session
+	// whose worker answers to a different id.
+	if jobs, jobErr := (&daemon.Client{Logger: h.logger}).ListSessions(); jobErr == nil {
+		members = attachLiveState(members, jobs)
+	} else {
+		h.logger.Warn("live state for folders unavailable (listing without it)", "error", jobErr)
+	}
+
 	writeJSON(w, sessionFoldersResponse{Folders: folders, Members: members})
 }
 
