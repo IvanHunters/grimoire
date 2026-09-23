@@ -180,6 +180,9 @@ const (
 // SessionStorage interface for persisting sessions
 type SessionStorage interface {
 	SaveSession(ctx context.Context, session *models.ClaudeSession) error
+	// UpsertSessionDaemonUUID records where a session's transcript is
+	// written, refusing a uuid that is already another session's own id.
+	UpsertSessionDaemonUUID(ctx context.Context, sessionID, daemonUUID string) error
 	GetSession(ctx context.Context, sessionID string) (*models.ClaudeSession, error)
 	UpdateSessionStatus(ctx context.Context, sessionID string, status string) error
 	UpdateSessionActivity(ctx context.Context, sessionID string) error
@@ -1031,15 +1034,23 @@ func (m *SessionManager) GetOrCreate(sessionID string, dangerousMode bool, worki
 			CreatedAt:     newSession.CreatedAt,
 			UpdatedAt:     time.Now(),
 			LastActivity:  newSession.LastActivity,
-			// Saved with the record rather than by a separate write:
-			// SaveSession REPLACES the document, so a mapping written
-			// alongside it would simply be dropped here.
-			DaemonUUID: newSession.DaemonUUID,
 		}
 		if err := m.storage.SaveSession(ctx, dbRecord); err != nil {
 			m.logger.Error("failed to save session to DB", slog.Any("error", err))
 		} else {
 			m.logger.Info("session saved to DB", slog.String("session_id", sessionID))
+		}
+		// AFTER the save, never as a field on it: SaveSession replaces
+		// the document, so a mapping set here first would be dropped.
+		// It also has to go through the guarded write — for a resumed or
+		// forked session DaemonUUID names the transcript it came FROM,
+		// which belongs to another session, and adopting that points
+		// this row at someone else's conversation.
+		if newSession.DaemonUUID != "" && newSession.DaemonUUID != newSession.ID {
+			if err := m.storage.UpsertSessionDaemonUUID(ctx, newSession.ID, newSession.DaemonUUID); err != nil {
+				m.logger.Warn("record transcript reference (non-fatal)",
+					slog.String("session_id", newSession.ID), slog.Any("error", err))
+			}
 		}
 	}()
 

@@ -178,3 +178,59 @@ func TestTranscriptRefSeparatesMappingFromExistence(t *testing.T) {
 		t.Fatal("hasTranscript is false although the file is on disk")
 	}
 }
+
+// A resumed or forked session's DaemonUUID points at the transcript it
+// CAME FROM, which usually belongs to another session already. Recording
+// that as "this session's transcript" is how several stopped rows all
+// opened the same conversation — and how one of them showed the history
+// of a session that was still running.
+func TestMappingRefusesATranscriptOwnedByAnotherSession(t *testing.T) {
+	h := folderHandler(t)
+	const parent = "7a2d978a-3071-4f9b-b9f4-e9cdb1fd813b"
+	const child = "4c8b5aa2-45ec-4d46-84c2-21d02bca1238"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ss := storage.NewSessionStorage(h.db)
+
+	// The parent exists as a session in its own right.
+	if _, err := h.db.Collection("sessions").InsertOne(ctx, bson.M{
+		"_id": parent, "name": "Реализовать утвержденные изменения PR",
+	}); err != nil {
+		t.Fatalf("seed parent: %v", err)
+	}
+
+	if err := ss.UpsertSessionDaemonUUID(ctx, child, parent); err != nil {
+		t.Fatalf("upsert returned an error: %v", err)
+	}
+
+	got, err := ss.GetSessionDaemonUUID(ctx, child)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if got != "" {
+		t.Fatalf("mapping = %q, want it refused: %s belongs to another session", got, parent)
+	}
+}
+
+// The ordinary case must keep working: a uuid nothing else claims is a
+// legitimate target.
+func TestMappingAcceptsAnUnclaimedTranscript(t *testing.T) {
+	h := folderHandler(t)
+	const handle = "global-fresh"
+	const workerUUID = "dddddddd-0000-0000-0000-000000000000"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ss := storage.NewSessionStorage(h.db)
+	if err := ss.UpsertSessionDaemonUUID(ctx, handle, workerUUID); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	got, err := ss.GetSessionDaemonUUID(ctx, handle)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if got != workerUUID {
+		t.Fatalf("mapping = %q, want %q", got, workerUUID)
+	}
+}

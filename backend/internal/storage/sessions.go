@@ -373,7 +373,22 @@ func (s *SessionStorage) UpsertSessionDaemonUUID(ctx context.Context, sessionID,
 	}
 
 	collection := s.db.Collection(sessionsCollection)
-	_, err := collection.UpdateOne(
+
+	// A resumed or forked session's worker uuid points at the transcript
+	// it CAME FROM, and that file usually belongs to a session of its
+	// own. Claiming it here is not a mapping but a redirect onto someone
+	// else's conversation: several stopped rows then open the same
+	// history, one of them possibly belonging to a session still
+	// running. A transcript that is already some session's own id is
+	// therefore never adopted.
+	owned, err := collection.CountDocuments(ctx, bson.M{"_id": daemonUUID})
+	if err != nil {
+		return fmt.Errorf("check transcript owner %s: %w", daemonUUID, err)
+	}
+	if owned > 0 {
+		return nil
+	}
+	_, err = collection.UpdateOne(
 		ctx,
 		bson.M{"_id": sessionID},
 		bson.M{
