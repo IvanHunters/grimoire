@@ -97,11 +97,17 @@ function ResumeChatModal({ visible, onClose, sessionId, sessionName, resumeFrom,
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <GitBranch className={`w-3.5 h-3.5 flex-shrink-0 ${accent}`} />
           <div className="min-w-0">
+            {/* Only a fork is worth announcing: it makes a COPY, which
+                is a different thing from opening the session. Resuming
+                a stopped session and attaching to a running one are both
+                just "the session is open" from where the user sits, and
+                labelling them made an ordinary open look like a special
+                mode. */}
             <div className={`text-[10px] font-mono font-semibold tracking-widest uppercase truncate ${accent}`}>
-              {fork ? 'forking' : open ? 'open' : attach ? 'attached to' : 'resuming'} · {sessionName || 'session'}
+              {fork ? `forking · ${sessionName || 'session'}` : (sessionName || 'session')}
             </div>
             <div className="font-mono text-[10px] text-slate-500 mt-0.5 truncate">
-              #{sessionId.slice(0, 8)} · {open ? 'connected' : attach ? 'op:attach (live)' : `claude --resume${fork ? ' --fork-session' : ''}`}
+              #{sessionId.slice(0, 8)}{fork ? ' · claude --resume --fork-session' : ''}
             </div>
           </div>
         </div>
