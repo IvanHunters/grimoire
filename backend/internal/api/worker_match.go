@@ -54,3 +54,23 @@ func WorkerMatchesSession(workerName, workerSessionID, sessionID string) bool {
 	// session that merely begins the same way.
 	return len(rest) < len(sessionID) && strings.HasPrefix(sessionID, rest)
 }
+
+// WorkerMatchesAnyIdentity reports whether a worker belongs to a session
+// known by any of the given ids.
+//
+// A session is reachable under more than one: the id the sidebar
+// addresses it by, and the uuid of the transcript its worker answers to
+// after a resume. Checking only the first is what let "kill" leave a
+// running worker alone and let a reconnect spawn a second, empty one
+// beside it.
+func WorkerMatchesAnyIdentity(workerName, workerSessionID string, identities []string) bool {
+	for _, id := range identities {
+		if id == "" {
+			continue
+		}
+		if WorkerMatchesSession(workerName, workerSessionID, id) {
+			return true
+		}
+	}
+	return false
+}

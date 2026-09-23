@@ -91,3 +91,31 @@ func TestWorkerMatchesSession(t *testing.T) {
 		})
 	}
 }
+
+// A session is reachable under more than one id: the id it is addressed
+// by, and the uuid of the transcript its worker answers to. Kill and
+// the spawn guard both have to consider every one of them, or they miss
+// exactly the sessions that have been resumed — the ones most likely to
+// still be running.
+func TestWorkerMatchesAnyIdentity(t *testing.T) {
+	const filedAs = "global-ruz3rm"
+	const transcript = "2bc24b37-03a3-408b-90df-bea0658d8564"
+
+	// The live worker is a resume child: its own id is unrelated, and
+	// only its NAME points back at the transcript.
+	const workerName = "grimoire-resume-2bc24b37-03a3-408b-90df-bea0658d8564"
+	const workerID = "7dc3b050-0000-0000-0000-000000000000"
+
+	if WorkerMatchesAnyIdentity(workerName, workerID, []string{filedAs}) {
+		t.Fatal("matched on the filed id alone, which it should not")
+	}
+	if !WorkerMatchesAnyIdentity(workerName, workerID, []string{filedAs, transcript}) {
+		t.Fatal("did not match when the transcript uuid was offered — this is the miss that spawned empty sessions")
+	}
+	if WorkerMatchesAnyIdentity(workerName, workerID, []string{"global-other", "cccccccc-0000-0000-0000-000000000000"}) {
+		t.Fatal("matched an unrelated session")
+	}
+	if WorkerMatchesAnyIdentity(workerName, workerID, nil) {
+		t.Fatal("matched with no identities at all")
+	}
+}

@@ -565,6 +565,7 @@ func (h *Handler) stopWorker(sessionID string) {
 	// that aren't in manager.sessions — without this, manager.Close
 	// is a no-op and the worker stays alive, so the row re-appears on
 	// the next sidebar poll.
+	identities := h.sessionIdentities(sessionID)
 	go func() {
 		client := &daemon.Client{Logger: h.logger}
 		jobs, err := client.ListSessions()
@@ -572,10 +573,11 @@ func (h *Handler) stopWorker(sessionID string) {
 			return
 		}
 		for _, j := range jobs {
-			// A resumed or forked worker runs under its own id and only
-			// names the session it came from, so the id alone is not
-			// enough to find it — see WorkerMatchesSession.
-			if !WorkerMatchesSession(j.Name, j.SessionID, sessionID) {
+			// Every id this session is reachable under, not just the one
+			// the caller used: after a resume the worker answers to the
+			// transcript's uuid, and matching only the caller's id left
+			// the worker running while kill reported success.
+			if !WorkerMatchesAnyIdentity(j.Name, j.SessionID, identities) {
 				continue
 			}
 			if rmErr := client.Remove(j.Short); rmErr != nil {
@@ -623,4 +625,26 @@ func (h *Handler) KillSession(w http.ResponseWriter, r *http.Request) {
 // a function so the test drives the same path the server serves.
 func RegisterSessionKillRoute(r chi.Router, h *Handler) {
 	r.Post("/sessions/{id}/kill", h.KillSession)
+}
+
+// sessionIdentities lists every id a session is reachable under: the one
+// it is addressed by, and the uuid of the transcript its worker answers
+// to once it has been resumed.
+func (h *Handler) sessionIdentities(sessionID string) []string {
+	ids := []string{sessionID}
+	if h.db == nil || sessionID == "" {
+		return ids
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	uuid, err := storage.NewSessionStorage(h.db).GetSessionDaemonUUID(ctx, sessionID)
+	if err != nil {
+		h.logger.Warn("read transcript pointer while resolving identities",
+			"session_id", sessionID, "error", err)
+		return ids
+	}
+	if uuid != "" && uuid != sessionID {
+		ids = append(ids, uuid)
+	}
+	return ids
 }

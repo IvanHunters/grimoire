@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/ivanohotnikov/markdown-editor/internal/api"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/daemon"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/discovery"
@@ -1468,8 +1469,12 @@ func (h *Handler) liveWorkerForSession(sessionID string) string {
 		return ""
 	}
 	for _, j := range jobs {
-		if j.SessionID == uuid {
-			return uuid
+		// Matched by name as well: a resume child runs under its own id
+		// and only names the transcript it continues, so comparing ids
+		// missed it — and the miss spawned a second, empty worker
+		// beside the one already running.
+		if api.WorkerMatchesAnyIdentity(j.Name, j.SessionID, []string{uuid}) {
+			return j.SessionID
 		}
 	}
 	return ""
