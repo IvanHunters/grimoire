@@ -31,7 +31,7 @@ func attachLiveState(members map[string]models.SessionFolderMember, jobs []daemo
 			if !workerBelongsTo(j, id, identities, links) {
 				continue
 			}
-			member.Tempo = j.Tempo
+			member.Tempo = busyTempo(j)
 			member.State = j.State
 			member.Detail = j.Detail
 			member.Needs = j.Needs
@@ -41,4 +41,27 @@ func attachLiveState(members map[string]models.SessionFolderMember, jobs []daemo
 		}
 	}
 	return members
+}
+
+// busyTempo reports a worker as busy only when it has something to show
+// for it.
+//
+// The daemon says tempo=active for a worker that has merely been
+// started, and for one it picked up after a supervisor restart
+// (state=adopted). Neither has done anything, so showing them as "в
+// работе" tells the user a session is busy when opening it is all that
+// happened. A worker that is genuinely working reports a state that
+// says so, or a detail describing what it is doing.
+func busyTempo(j daemon.Record) string {
+	if j.Tempo != "active" {
+		return j.Tempo
+	}
+	switch j.State {
+	case "working", "blocked":
+		return j.Tempo
+	}
+	if j.Detail != "" && j.State != "adopted" {
+		return j.Tempo
+	}
+	return "idle"
 }

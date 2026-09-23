@@ -82,3 +82,43 @@ func TestAttachLiveStateDoesNotLeakAcrossSessions(t *testing.T) {
 		t.Fatalf("unrelated worker leaked state %q", s.State)
 	}
 }
+
+// A worker that has just been started, or one the daemon merely picked
+// up after a restart, reports tempo=active with nothing to show for it.
+// Painting that as "в работе" told the user a session was busy when it
+// had done nothing since it came up.
+func TestJustStartedWorkerIsNotReportedAsBusy(t *testing.T) {
+	members := map[string]models.SessionFolderMember{
+		"a": {SessionID: "a"},
+		"b": {SessionID: "b"},
+		"c": {SessionID: "c"},
+	}
+	jobs := []daemon.Record{
+		// Freshly resumed: running, but has not produced anything.
+		{Short: "a", SessionID: "a", Tempo: "active", State: "running"},
+		// Adopted from a previous supervisor — the detail says so, and
+		// it is not work either.
+		{Short: "b", SessionID: "b", Tempo: "active", State: "adopted",
+			Detail: "adopted from previous supervisor"},
+		// Genuinely working: it has something to report.
+		{Short: "c", SessionID: "c", Tempo: "active", State: "working",
+			Detail: "reviewing PR #4386"},
+	}
+
+	got := attachLiveState(members, jobs, nil)
+
+	if got["a"].Tempo == "active" {
+		t.Fatalf("a just-started worker reports tempo=%q, want it not busy", got["a"].Tempo)
+	}
+	if got["b"].Tempo == "active" {
+		t.Fatalf("an adopted worker reports tempo=%q, want it not busy", got["b"].Tempo)
+	}
+	if got["c"].Tempo != "active" {
+		t.Fatalf("a working session reports tempo=%q, want active", got["c"].Tempo)
+	}
+	// The state itself is still reported — only the busy flag is toned
+	// down, so the row keeps saying what it is.
+	if got["a"].State != "running" {
+		t.Fatalf("state = %q, want it preserved", got["a"].State)
+	}
+}
