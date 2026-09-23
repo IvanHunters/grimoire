@@ -31,6 +31,8 @@ function Header({ onNoteSelect, previewRef, onToggleMobileSidebar, onCloseMobile
   const [viewerSessionId, setViewerSessionId] = useState<string | null>(null)
   const [viewerScrollLine, setViewerScrollLine] = useState<number | undefined>(undefined)
   const [resumeSessionId, setResumeSessionId] = useState<string | null>(null)
+  // Transcript to continue when it differs from the session's own id.
+  const [resumeFrom, setResumeFrom] = useState<string | null>(null)
   const [resumeSessionName, setResumeSessionName] = useState<string>('')
   const [resumeMode, setResumeMode] = useState<'resume' | 'fork' | 'attach'>('resume')
   const exportMenuRef = useRef<HTMLDivElement>(null)
@@ -85,15 +87,29 @@ function Header({ onNoteSelect, previewRef, onToggleMobileSidebar, onCloseMobile
       const id = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId
       if (id) openTranscript(id)
     }
+    // Continue a stopped session while KEEPING its identity: the row's
+    // own id stays the session, and the transcript is only what is
+    // resumed. Opening it under the transcript's id instead made the
+    // session answer to a different id than the row it came from.
+    const resumeEvent = (e: Event) => {
+      const d = (e as CustomEvent<{ sessionId?: string; resumeFrom?: string; name?: string }>).detail
+      if (!d?.sessionId) return
+      setResumeMode('resume')
+      setResumeFrom(d.resumeFrom ?? null)
+      setResumeSessionName(d.name ?? '')
+      setResumeSessionId(d.sessionId)
+    }
     window.addEventListener('keydown', handler)
     window.addEventListener('open-sessions-modal', openHandler)
     window.addEventListener('open-global-terminal', openTerminal)
     window.addEventListener('open-session-transcript', openTranscriptEvent)
+    window.addEventListener('open-session-resume', resumeEvent)
     return () => {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('open-sessions-modal', openHandler)
       window.removeEventListener('open-global-terminal', openTerminal)
       window.removeEventListener('open-session-transcript', openTranscriptEvent)
+      window.removeEventListener('open-session-resume', resumeEvent)
     }
   }, [])
 
@@ -390,10 +406,12 @@ function Header({ onNoteSelect, previewRef, onToggleMobileSidebar, onCloseMobile
         visible={!!resumeSessionId}
         sessionId={resumeSessionId}
         sessionName={resumeSessionName}
+        resumeFrom={resumeFrom}
         mode={resumeMode}
         onClose={() => {
           setResumeSessionId(null)
           setResumeSessionName('')
+          setResumeFrom(null)
           setResumeMode('resume')
         }}
       />

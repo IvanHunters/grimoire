@@ -8,6 +8,14 @@ interface ResumeChatModalProps {
   onClose: () => void
   /** Full UUID of the session to open. */
   sessionId: string | null
+  /**
+   * Transcript to continue, when it is not the same as sessionId. A
+   * session filed in a folder is addressed by its own id while its
+   * history lives under the worker's uuid; passing only the latter made
+   * the session adopt the transcript's identity, so its own row no
+   * longer matched the worker and showed no status.
+   */
+  resumeFrom?: string | null
   /** Display name for the modal header (from listing/transcript). */
   sessionName?: string
   /**
@@ -37,7 +45,7 @@ interface ResumeChatModalProps {
  * Requires USE_DAEMON_BACKEND=1 on the backend. With subprocess backend
  * the spawn fails with an explicit error message in the terminal.
  */
-function ResumeChatModal({ visible, onClose, sessionId, sessionName, mode = 'resume' }: ResumeChatModalProps) {
+function ResumeChatModal({ visible, onClose, sessionId, sessionName, resumeFrom, mode = 'resume' }: ResumeChatModalProps) {
   const fork = mode === 'fork'
   const attach = mode === 'attach'
   const open = mode === 'open'
@@ -112,7 +120,7 @@ function ResumeChatModal({ visible, onClose, sessionId, sessionName, mode = 'res
           sessionId={sessionId}
           sessionName={sessionName}
           dangerousMode={true}
-          resumeFromSessionId={open || attach ? undefined : sessionId}
+          resumeFromSessionId={open || attach ? undefined : (resumeFrom || sessionId)}
           resumeFork={fork}
           attachToSessionId={attach ? sessionId : undefined}
         />

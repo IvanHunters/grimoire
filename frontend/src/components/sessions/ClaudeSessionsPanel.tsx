@@ -1171,9 +1171,18 @@ export function ClaudeSessionsPanel({
         if (isMobile) onMobileClose?.()
         return
       }
-      window.dispatchEvent(new CustomEvent('open-session-transcript', {
-        detail: { sessionId: transcriptId },
-      }))
+      // Continue it under its OWN id, resuming the transcript. Opening
+      // it as the transcript made the session take that id, so the row
+      // it came from no longer matched its worker and showed no status.
+      if (transcriptId !== session.id) {
+        window.dispatchEvent(new CustomEvent('open-session-resume', {
+          detail: { sessionId: session.id, resumeFrom: transcriptId, name: sessionName },
+        }))
+      } else {
+        window.dispatchEvent(new CustomEvent('open-session-transcript', {
+          detail: { sessionId: transcriptId },
+        }))
+      }
       if (isMobile) onMobileClose?.()
       return
     }
