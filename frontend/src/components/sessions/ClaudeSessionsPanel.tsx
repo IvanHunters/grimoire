@@ -1093,9 +1093,15 @@ export function ClaudeSessionsPanel({
       }
       if (!hasTranscript) {
         // Having somewhere to look is not the same as having something
-        // to show. Saying so beats opening a blank window, which is
-        // indistinguishable from losing the data.
-        alert('У этой сессии нет сохранённой истории — она была остановлена до первой записи')
+        // to show — but refusing outright is worse than a blank window,
+        // because then the row cannot be used at all. Offer the one
+        // thing that still makes sense here: start it again under the
+        // same name and folder.
+        const restart = window.confirm(
+          'У этой сессии нет сохранённой истории — она была остановлена до первой записи.\n\n' +
+          'Запустить её заново?',
+        )
+        if (restart) onAttachToSession?.(session.id, sessionName)
         if (isMobile) onMobileClose?.()
         return
       }
