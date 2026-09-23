@@ -28,10 +28,8 @@ func TestAttachLiveState(t *testing.T) {
 			SessionID:  "4c8b5aa2-45ec-4d46-84c2-21d02bca1238",
 			DaemonUUID: "bc0e25c3-2f5e-4e83-90e8-2ae5d4126eb0",
 		},
-		// The parent of a fork. A fork is a SEPARATE session with its own
-		// row, so the parent must NOT borrow its worker's state: the
-		// parent itself is not running. Name-based matching used to tie
-		// the two together, which is one reason names are not used.
+		// The parent of a fork, whose worker carries a dispatch token
+		// naming the parent's transcript.
 		"40924626-e577-4773-a4d5-f09cf03a4b2c": {
 			SessionID: "40924626-e577-4773-a4d5-f09cf03a4b2c",
 		},
@@ -47,8 +45,12 @@ func TestAttachLiveState(t *testing.T) {
 	if s := got["4c8b5aa2-45ec-4d46-84c2-21d02bca1238"]; s.LiveSessionID != "bc0e25c3-2f5e-4e83-90e8-2ae5d4126eb0" {
 		t.Fatalf("liveSessionId = %q, want the worker's own id so attaching reaches it", s.LiveSessionID)
 	}
-	if s := got["40924626-e577-4773-a4d5-f09cf03a4b2c"]; s.State != "" {
-		t.Fatalf("fork parent got state=%q from its fork's worker, want none: the fork is another session", s.State)
+	// The fork's worker was dispatched to continue the parent's
+	// transcript, and says so in its token — so the parent's row shows
+	// it. Dropping that tie left a live, blocked worker with no row at
+	// all, which is worse than sharing the state.
+	if s := got["40924626-e577-4773-a4d5-f09cf03a4b2c"]; s.State != "blocked" {
+		t.Fatalf("fork parent got state=%q, want blocked from the worker continuing its transcript", s.State)
 	}
 
 	// A worker we recorded for a session is recognised no matter what it
