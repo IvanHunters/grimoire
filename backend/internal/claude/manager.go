@@ -561,6 +561,23 @@ func GetSessionManager(logger *slog.Logger, storage SessionStorage, mongoURI str
 			}
 			return out
 		})
+		// daemonShort → PTY-based LastActivity. Listing uses it to
+		// downgrade a stale "active" tempo to idle, matching the
+		// downgrade ListActiveSessions applies, so the sidebar pill and
+		// the by-project list never disagree on a quiet worker.
+		SetManagedActivityProvider(func() map[string]time.Time {
+			globalManager.mu.RLock()
+			defer globalManager.mu.RUnlock()
+			out := make(map[string]time.Time, len(globalManager.sessions))
+			for _, s := range globalManager.sessions {
+				s.mu.Lock()
+				if s.DaemonShort != "" {
+					out[s.DaemonShort] = s.LastActivity
+				}
+				s.mu.Unlock()
+			}
+			return out
+		})
 	})
 	return globalManager
 }
@@ -1476,7 +1493,7 @@ func (m *SessionManager) ListActiveSessions() []*models.ClaudeSession {
 			// checked <daemonUUID>.jsonl, which for resume/fork sessions is
 			// NOT the file being written (the worker appends to the resumed
 			// transcript), so a hard-working resumed session read as idle.
-			if out.Tempo == "active" && !s.lastActivity.IsZero() && time.Since(s.lastActivity) > 30*time.Second {
+			if out.Tempo == "active" && !s.lastActivity.IsZero() && time.Since(s.lastActivity) > staleTempoAfter {
 				out.Tempo = "idle"
 			}
 		} else {

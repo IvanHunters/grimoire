@@ -152,6 +152,16 @@ type ManagedSessionInfo struct {
 // for a given daemon UUID. Returns map[daemonUUID]ManagedSessionInfo.
 var managedSessionByDaemonUUID func() map[string]ManagedSessionInfo
 
+// managedActivityByShort returns the PTY-based LastActivity of every
+// daemon-backed manager session, keyed by its daemon SHORT id. Listing
+// uses it to apply the SAME staleness downgrade ListActiveSessions does
+// (see downgradeStaleTempo): a worker's op:list tempo can read "active"
+// long after it last emitted, and by-project must not surface that stale
+// active as a live "working" badge. LastActivity is the right signal
+// here (bumped by the PTY reader), not the JSONL mtime — for resume/fork
+// the mtime is a different file than the one being written.
+var managedActivityByShort func() map[string]time.Time
+
 // SetManagedLiveProvider lets the manager package inject a callback
 // for listing to query in-memory session IDs. Wires through Init.
 func SetManagedLiveProvider(fn func() map[string]bool) {
@@ -171,6 +181,39 @@ func SetManagedDaemonUUIDProvider(fn func() map[string]bool) {
 // JSONL is written.
 func SetManagedSessionInfoProvider(fn func() map[string]ManagedSessionInfo) {
 	managedSessionByDaemonUUID = fn
+}
+
+// SetManagedActivityProvider injects a callback returning daemon-short →
+// PTY-based LastActivity for managed sessions, used by listing to
+// downgrade a stale "active" tempo to "idle".
+func SetManagedActivityProvider(fn func() map[string]time.Time) {
+	managedActivityByShort = fn
+}
+
+// staleTempoAfter is how long a worker's op:list tempo may read "active"
+// with no PTY output before listing (and ListActiveSessions) treats it
+// as idle. Shared by both so the sidebar pill and the by-project list
+// never disagree on whether a quiet worker is "working".
+const staleTempoAfter = 30 * time.Second
+
+// downgradeStaleTempo returns "idle" when a daemon record's tempo reads
+// "active" but the worker (identified by daemon short) has not emitted
+// PTY output for longer than staleTempoAfter, per the manager's
+// LastActivity map. Any non-active tempo, an empty short, an unknown
+// short, or a zero timestamp is passed through unchanged — we only ever
+// downgrade an active we can prove is stale, never invent staleness.
+func downgradeStaleTempo(tempo, short string, activity map[string]time.Time, now time.Time) string {
+	if tempo != "active" || short == "" || activity == nil {
+		return tempo
+	}
+	last, ok := activity[short]
+	if !ok || last.IsZero() {
+		return tempo
+	}
+	if now.Sub(last) > staleTempoAfter {
+		return "idle"
+	}
+	return tempo
 }
 
 // ListSessionsByCwdOverlay is the same as ListSessionsByCwd but applies
@@ -228,6 +271,13 @@ func listSessionsByCwd(cwd string, overlay NameOverlay, managedLive map[string]b
 	if managedInfo == nil {
 		managedInfo = map[string]ManagedSessionInfo{}
 	}
+	// PTY-based LastActivity per daemon short, used to downgrade a stale
+	// "active" tempo to idle so by-project agrees with ListActiveSessions.
+	var activityByShort map[string]time.Time
+	if managedActivityByShort != nil {
+		activityByShort = managedActivityByShort()
+	}
+	nowForTempo := time.Now()
 	_ = managedDaemonUUIDs // kept around for callers that still need just the set
 	var historical []discovery.Session
 	var err error
@@ -281,7 +331,7 @@ func listSessionsByCwd(cwd string, overlay NameOverlay, managedLive map[string]b
 		if r, ok := liveByID[h.SessionID]; ok {
 			item.DaemonShort = r.Short
 			item.Live = &LiveState{
-				Tempo:  r.Tempo,
+				Tempo:  downgradeStaleTempo(r.Tempo, r.Short, activityByShort, nowForTempo),
 				State:  r.State,
 				Detail: r.Detail,
 				Needs:  r.Needs,
@@ -304,7 +354,7 @@ func listSessionsByCwd(cwd string, overlay NameOverlay, managedLive map[string]b
 			// and current activity.
 			item.DaemonShort = r.Short
 			item.Live = &LiveState{
-				Tempo:  r.Tempo,
+				Tempo:  downgradeStaleTempo(r.Tempo, r.Short, activityByShort, nowForTempo),
 				State:  r.State,
 				Detail: r.Detail,
 				Needs:  r.Needs,
@@ -394,7 +444,7 @@ func listSessionsByCwd(cwd string, overlay NameOverlay, managedLive map[string]b
 			Name:        name,
 			Cwd:         r.Cwd,
 			Live: &LiveState{
-				Tempo: r.Tempo, State: r.State, Detail: r.Detail, Needs: r.Needs,
+				Tempo: downgradeStaleTempo(r.Tempo, r.Short, activityByShort, nowForTempo), State: r.State, Detail: r.Detail, Needs: r.Needs,
 			},
 			StartedAt:    time.UnixMilli(r.StartedAt),
 			LastActivity: time.UnixMilli(r.StartedAt),
@@ -430,7 +480,7 @@ func listSessionsByCwd(cwd string, overlay NameOverlay, managedLive map[string]b
 			Name:        name,
 			Cwd:         r.Cwd,
 			Live: &LiveState{
-				Tempo: r.Tempo, State: r.State, Detail: r.Detail, Needs: r.Needs,
+				Tempo: downgradeStaleTempo(r.Tempo, r.Short, activityByShort, nowForTempo), State: r.State, Detail: r.Detail, Needs: r.Needs,
 			},
 			StartedAt:    time.UnixMilli(r.StartedAt),
 			LastActivity: time.UnixMilli(r.StartedAt),

@@ -98,3 +98,44 @@ func filterByCwd(items []SessionListItem, cwd string) []SessionListItem {
 	}
 	return out
 }
+
+// TestDowngradeStaleTempo pins the staleness downgrade that by-project
+// applies to a live daemon record's tempo. Without it, an "active"
+// worker that has gone quiet keeps rendering as WORKING in views fed by
+// the by-project endpoint, even though ListActiveSessions already
+// downgraded the same worker to idle. The signal is the manager's
+// PTY-based LastActivity keyed by daemon short — the same one manager.go
+// uses — NOT the JSONL mtime, which is the wrong file for resume/fork.
+func TestDowngradeStaleTempo(t *testing.T) {
+	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+	fresh := now.Add(-5 * time.Second)
+	stale := now.Add(-45 * time.Second)
+	activity := map[string]time.Time{
+		"aaaaaaaa": stale,
+		"bbbbbbbb": fresh,
+		"cccccccc": {}, // zero time — unmeasurable
+	}
+
+	cases := []struct {
+		name  string
+		tempo string
+		short string
+		want  string
+	}{
+		{"active and stale downgrades", "active", "aaaaaaaa", "idle"},
+		{"active and fresh stays active", "active", "bbbbbbbb", "active"},
+		{"active with zero activity stays active", "active", "cccccccc", "active"},
+		{"active with no manager entry stays active", "active", "dddddddd", "active"},
+		{"active with empty short stays active", "active", "", "active"},
+		{"idle passes through unchanged", "idle", "aaaaaaaa", "idle"},
+		{"blocked passes through unchanged", "blocked", "aaaaaaaa", "blocked"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := downgradeStaleTempo(tc.tempo, tc.short, activity, now)
+			if got != tc.want {
+				t.Fatalf("downgradeStaleTempo(%q, %q) = %q, want %q", tc.tempo, tc.short, got, tc.want)
+			}
+		})
+	}
+}
