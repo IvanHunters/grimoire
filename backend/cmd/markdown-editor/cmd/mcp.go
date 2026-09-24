@@ -2050,21 +2050,48 @@ func registerProjectTools(s *server.MCPServer, ctx *MCPContext) {
 	// get_current_project - определяет текущий проект из переменных окружения
 	s.AddTool(
 		mcp.NewTool("get_current_project",
-			mcp.WithDescription("Get information about the current project based on working directory. Returns project name and suggested folder path for notes."),
+			mcp.WithDescription("Get the project a piece of work belongs to (name + suggested notes folder). By default it reads the MCP process working directory, which is NOT the working directory of a background session. To get the project for a specific session (so its notes/tasks land in the right place), pass session_id — its cwd is read from the session transcript. An explicit cwd overrides both."),
+			mcp.WithString("session_id", mcp.Description("Resolve the project from this session's working directory instead of the MCP process's. Get it from get_my_session_id or start_session.")),
+			mcp.WithString("cwd", mcp.Description("Resolve the project from this absolute path directly (wins over session_id and the process directory).")),
 		),
 		func(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			// Попытка получить текущую директорию из переменных окружения
-			// Claude Code обычно устанавливает PWD или можно использовать другие методы
-			cwd := os.Getenv("PWD")
-			if cwd == "" {
-				cwd = os.Getenv("OLDPWD")
+			// Resolve cwd by precedence: an explicit cwd wins; then the
+			// named session's cwd (from its transcript header); then the
+			// MCP process directory as before. The session path exists so
+			// notes/tasks for a background session go to ITS project, not
+			// the project the MCP server happens to run in.
+			cwdSource := "process directory"
+			cwd := request.GetString("cwd", "")
+			if cwd != "" {
+				cwdSource = "explicit cwd argument"
 			}
 			if cwd == "" {
-				// Fallback - попробовать получить через os.Getwd()
-				var err error
-				cwd, err = os.Getwd()
-				if err != nil {
-					cwd = ""
+				if sessionID := request.GetString("session_id", ""); sessionID != "" {
+					if path, err := discovery.SessionPath(sessionID); err == nil {
+						if tr, err := discovery.ReadTranscript(path); err == nil && tr.Header.Cwd != "" {
+							cwd = tr.Header.Cwd
+							cwdSource = "session " + sessionID
+						}
+					}
+					if cwd == "" {
+						cwdSource = "process directory (session " + sessionID + " had no resolvable cwd)"
+					}
+				}
+			}
+			if cwd == "" {
+				// Попытка получить текущую директорию из переменных окружения
+				// Claude Code обычно устанавливает PWD или можно использовать другие методы
+				cwd = os.Getenv("PWD")
+				if cwd == "" {
+					cwd = os.Getenv("OLDPWD")
+				}
+				if cwd == "" {
+					// Fallback - попробовать получить через os.Getwd()
+					var err error
+					cwd, err = os.Getwd()
+					if err != nil {
+						cwd = ""
+					}
 				}
 			}
 
@@ -2093,10 +2120,11 @@ func registerProjectTools(s *server.MCPServer, ctx *MCPContext) {
 - Project name: %s
 - Project path: %s
 - Suggested note folder: %s
+- Resolved from: %s
 
 Use this folder path when creating notes related to this project.
 Example: create_note("path": "%s/architecture.md", "content": "...")`,
-				projectName, projectPath, noteFolder, noteFolder)
+				projectName, projectPath, noteFolder, cwdSource, noteFolder)
 
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{
