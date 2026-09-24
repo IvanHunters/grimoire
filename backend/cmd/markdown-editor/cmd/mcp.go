@@ -127,6 +127,7 @@ func CreateMCPServerWithSkills(
 	registerTaskTools(s, mcpCtx)
 	registerSessionTools(s, mcpCtx)
 	registerSessionObservabilityTools(s, mcpCtx)
+	registerSessionMessagingTools(s, mcpCtx)
 	registerSessionFolderTools(s, mcpCtx)
 	if mcpCtx.skills != nil {
 		registerSkillTools(s, mcpCtx)
