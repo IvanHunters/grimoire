@@ -2328,21 +2328,6 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 		},
 	)
 
-	// processWorkingDir returns the MCP process's working directory,
-	// preferring $PWD (the shell's logical path, which survives symlinks)
-	// and falling back to os.Getwd. Used to default a new session's cwd
-	// so start_session does not fail at call time when cwd is omitted.
-	// Returns "" only when neither source is available.
-	processWorkingDir := func() string {
-		if p := os.Getenv("PWD"); p != "" {
-			return p
-		}
-		if wd, err := os.Getwd(); err == nil {
-			return wd
-		}
-		return ""
-	}
-
 	// start_session — three modes, picked by which args are set:
 	//   1. NEW (default): fresh `claude --bg` in `cwd`.
 	//   2. RESUME: continue an existing session by passing `resume_from`
@@ -2354,7 +2339,7 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 		mcp.NewTool("start_session",
 			mcp.WithDescription("Launch a background Claude session. Three modes:\n  - new: omit resume_from to spawn a fresh `claude --bg` in `cwd`.\n  - resume: pass `resume_from=<uuid>` to continue an existing transcript.\n  - fork: pass `resume_from=<uuid>` + `fork=true` to branch off a copy (original untouched).\nThe session appears in grimoire's sidebar within ~3 seconds."),
 			mcp.WithString("name", mcp.Required(), mcp.Description("Human-readable name for the session")),
-			mcp.WithString("cwd", mcp.Description("Absolute working directory. New mode: optional — defaults to the MCP process working directory when omitted. Resume/fork: looked up from the source transcript when empty.")),
+			mcp.WithString("cwd", mcp.Description("Absolute working directory. REQUIRED for new mode (the MCP server cannot guess the caller's directory). Resume/fork: looked up from the source transcript when empty.")),
 			mcp.WithString("prompt", mcp.Description("Optional initial user message delivered to the new session on spawn (new mode only; ignored for resume/fork). Lets you spawn and task in one call.")),
 			mcp.WithString("resume_from", mcp.Description("UUID of an existing session to continue or fork. Find one via search_sessions.")),
 			mcp.WithBoolean("fork", mcp.Description("When true alongside resume_from, --fork-session is added so the new session is a branch with its own UUID; the original chat stays untouched.")),
@@ -2366,7 +2351,6 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 			prompt, _ := argsMap["prompt"].(string)
 			resumeFrom, _ := argsMap["resume_from"].(string)
 			fork, _ := argsMap["fork"].(bool)
-			cwdDefaulted := false
 			if name == "" {
 				return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent("Error: name is required")}}, nil
 			}
@@ -2397,14 +2381,11 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 					return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent("Error: cwd required (could not derive from resume_from transcript)")}}, nil
 				}
 			} else if cwd == "" {
-				// DX: default a new session's cwd to the MCP process
-				// working directory instead of failing at call time. An
-				// explicit cwd still overrides this.
-				cwd = processWorkingDir()
-				if cwd == "" {
-					return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent("Error: cwd is required for new sessions and the process working directory could not be determined")}}, nil
-				}
-				cwdDefaulted = true
+				// A new session needs an explicit cwd. The MCP server runs
+				// in its OWN directory (not the caller's), so it cannot
+				// guess a useful default — a wrong one would silently start
+				// the session in the wrong repository. Fail clearly instead.
+				return &mcp.CallToolResult{Content: []mcp.Content{mcp.NewTextContent("Error: cwd is required for new sessions (absolute path to the working directory the session should run in)")}}, nil
 			}
 
 			// Route through SessionManager so the dispatched session
@@ -2489,9 +2470,6 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 			// which take the uuid directly.
 			if disp.SessionID != "" {
 				fmt.Fprintf(&sb, "  messaging_handle: grimoire-%s\n", disp.SessionID)
-			}
-			if cwdDefaulted {
-				sb.WriteString("  (cwd defaulted to the MCP process working directory)\n")
 			}
 			if resumeFrom != "" {
 				fmt.Fprintf(&sb, "  resume_from: %s\n", resumeFrom)

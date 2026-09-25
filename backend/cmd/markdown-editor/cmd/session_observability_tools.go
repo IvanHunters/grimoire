@@ -65,19 +65,23 @@ func tailMessages(msgs []discovery.TranscriptMessage, n int) []discovery.Transcr
 	return msgs[len(msgs)-n:]
 }
 
-// resolveLiveWorker finds the live daemon record serving sessionID,
-// matching the three ways a worker can answer to a session (the same
-// resolution startDaemonSessionAttach uses): the worker's own uuid, a
-// grimoire-resume child named for the session, or a background agent
-// (claude agents) resuming it. Returns ok=false when no live worker
-// serves the session.
+// resolveLiveWorker finds a live daemon record serving sessionID among the
+// daemon's own op:list jobs — the only workers op:reply can actually
+// reach. It matches the id against a job's own uuid, its short, or a
+// grimoire-resume child named for the session. It deliberately does NOT
+// consult `claude agents`: that registry lists agents this daemon does
+// not own (op:has reports them present=false), so a short taken from it is
+// unreachable and would only produce a false positive. Callers that hold
+// a grimoire-side id (which never equals the daemon-assigned uuid) should
+// resolve through the SessionManager first; this is the fallback for a
+// session addressed by the id the daemon itself knows.
 func resolveLiveWorker(client *daemon.Client, sessionID string) (daemon.Record, bool) {
 	jobs, err := client.ListSessions()
 	if err != nil {
 		return daemon.Record{}, false
 	}
 	for _, j := range jobs {
-		if j.SessionID == sessionID {
+		if j.SessionID == sessionID || j.Short == sessionID {
 			return j, true
 		}
 	}
@@ -87,22 +91,36 @@ func resolveLiveWorker(client *daemon.Client, sessionID string) (daemon.Record, 
 			return j, true
 		}
 	}
-	// A background agent may be RESUMING this session under a different
-	// worker uuid; op:list only carries a worker's own uuid, so map the
-	// requested uuid through `claude agents` to the worker short.
-	if agents, aerr := client.Agents(); aerr == nil {
-		for _, ag := range agents {
-			if ag.SessionID != sessionID || ag.ID == "" {
-				continue
-			}
-			for _, j := range jobs {
-				if j.Short == ag.ID {
-					return j, true
-				}
+	return daemon.Record{}, false
+}
+
+// resolveSessionRuntime resolves a session id to its live worker. It uses
+// the SessionManager's id -> DaemonShort mapping first, because the
+// grimoire-side id that start_session returns is NOT the daemon-assigned
+// uuid that op:list is keyed by, so op:list alone cannot find our own
+// freshly-spawned sessions. It falls back to op:list for a session
+// addressed by the id the daemon itself knows (e.g. an external worker).
+// daemonUUID is returned whenever known — even when not live — so the
+// caller can locate the transcript, which is named by that uuid rather
+// than by the grimoire id.
+func resolveSessionRuntime(ctx *MCPContext, sessionID string) (live bool, short, daemonUUID, tempo, state, detail, needs string) {
+	if ctx != nil && ctx.sessionManager != nil {
+		if st, err := ctx.sessionManager.GetSessionStatus(sessionID); err == nil {
+			daemonUUID = st.DaemonUUID
+			if st.State != "unknown" {
+				return true, st.DaemonShort, daemonUUID, st.Tempo, st.State, st.Detail, st.Needs
 			}
 		}
 	}
-	return daemon.Record{}, false
+	client := &daemon.Client{Logger: ctx.logger}
+	if rec, ok := resolveLiveWorker(client, sessionID); ok {
+		du := daemonUUID
+		if du == "" {
+			du = rec.SessionID
+		}
+		return true, rec.Short, du, rec.Tempo, rec.State, rec.Detail, rec.Needs
+	}
+	return false, "", daemonUUID, "", "", "", ""
 }
 
 // truncateOneLine flattens a message to a single trimmed line capped at
@@ -141,27 +159,35 @@ func registerSessionObservabilityTools(s *server.MCPServer, ctx *MCPContext) {
 				tail = 20
 			}
 
-			client := &daemon.Client{Logger: ctx.logger}
-			rec, live := resolveLiveWorker(client, sessionID)
+			live, short, daemonUUID, tempo, state, detail, needs := resolveSessionRuntime(ctx, sessionID)
 
 			var sb strings.Builder
 			if live {
-				label := sessionActivityLabel(rec.Tempo, rec.State)
-				fmt.Fprintf(&sb, "Session %s\n  status: %s (tempo=%s, state=%s)\n  worker: %s  cwd: %s\n",
-					sessionID, label, rec.Tempo, rec.State, rec.Short, rec.Cwd)
-				if rec.Detail != "" {
-					fmt.Fprintf(&sb, "  detail: %s\n", rec.Detail)
+				label := sessionActivityLabel(tempo, state)
+				fmt.Fprintf(&sb, "Session %s\n  status: %s (tempo=%s, state=%s)\n", sessionID, label, tempo, state)
+				if short != "" {
+					fmt.Fprintf(&sb, "  worker: %s\n", short)
 				}
-				if rec.Needs != "" {
-					fmt.Fprintf(&sb, "  waiting for: %s\n", rec.Needs)
+				if detail != "" {
+					fmt.Fprintf(&sb, "  detail: %s\n", detail)
+				}
+				if needs != "" {
+					fmt.Fprintf(&sb, "  waiting for: %s\n", needs)
 				}
 			} else {
 				fmt.Fprintf(&sb, "Session %s\n  status: not running (idle / historical / archived — no live worker)\n", sessionID)
 			}
 
 			if tail > 0 {
-				if path, err := discovery.SessionPath(sessionID); err == nil {
-					if tr, err := discovery.ReadTranscript(path); err == nil {
+				// The transcript is named by the session's own uuid, which
+				// for a manager-tracked session is the daemon-assigned uuid,
+				// not the grimoire id — so try the id, then the daemon uuid.
+				path, err := discovery.SessionPath(sessionID)
+				if err != nil && daemonUUID != "" && daemonUUID != sessionID {
+					path, err = discovery.SessionPath(daemonUUID)
+				}
+				if err == nil {
+					if tr, rerr := discovery.ReadTranscript(path); rerr == nil {
 						msgs := tailMessages(tr.Messages, tail)
 						fmt.Fprintf(&sb, "  last %d message(s):\n", len(msgs))
 						for _, m := range msgs {

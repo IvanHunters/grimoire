@@ -44,19 +44,25 @@ func registerSessionMessagingTools(s *server.MCPServer, ctx *MCPContext) {
 				return sessionFolderText("Error: session_id and text are required"), nil
 			}
 
-			client := &daemon.Client{Logger: ctx.logger}
-			rec, live := resolveLiveWorker(client, sessionID)
-			if !live {
+			// Resolve the live worker through the shared runtime resolver: it
+			// maps the grimoire-side id start_session returns to the live
+			// worker's daemon short via the SessionManager, then falls back to
+			// op:list. This is why an earlier version reported "no live
+			// worker" for a session that was in fact running: op:list is keyed
+			// by the worker's own uuid, not the id the caller holds.
+			live, short, _, _, _, _, _ := resolveSessionRuntime(ctx, sessionID)
+			if !live || short == "" {
 				return sessionFolderText(fmt.Sprintf(
 					"Session %s has no live worker to receive the message. Start or resume it with start_session (resume_from=%s), then send again.",
 					sessionID, sessionID)), nil
 			}
-			if err := client.Reply(rec.Short, text); err != nil {
-				return sessionFolderText(fmt.Sprintf("Error delivering message to %s (worker %s): %v", sessionID, rec.Short, err)), nil
+			client := &daemon.Client{Logger: ctx.logger}
+			if err := client.Reply(short, text); err != nil {
+				return sessionFolderText(fmt.Sprintf("Error delivering message to %s (worker %s): %v", sessionID, short, err)), nil
 			}
 			return sessionFolderText(fmt.Sprintf(
 				"Delivered message to session %s (worker %s). Read the reply with get_session_result once it stops working (poll get_session_status).",
-				sessionID, rec.Short)), nil
+				sessionID, short)), nil
 		},
 	)
 
@@ -72,10 +78,15 @@ func registerSessionMessagingTools(s *server.MCPServer, ctx *MCPContext) {
 				return sessionFolderText("Error: session_id is required"), nil
 			}
 
-			client := &daemon.Client{Logger: ctx.logger}
-			rec, live := resolveLiveWorker(client, sessionID)
+			live, _, daemonUUID, tempo, state, _, _ := resolveSessionRuntime(ctx, sessionID)
 
+			// The transcript is named by the session's own uuid, which for a
+			// manager-tracked session is the daemon-assigned uuid, not the
+			// grimoire id — so try the id, then the daemon uuid.
 			path, err := discovery.SessionPath(sessionID)
+			if err != nil && daemonUUID != "" && daemonUUID != sessionID {
+				path, err = discovery.SessionPath(daemonUUID)
+			}
 			if err != nil {
 				return sessionFolderText(fmt.Sprintf("No transcript on disk for %s yet — the session may not have produced output. (running=%v)", sessionID, live)), nil
 			}
@@ -90,7 +101,7 @@ func registerSessionMessagingTools(s *server.MCPServer, ctx *MCPContext) {
 
 			var sb strings.Builder
 			if live {
-				label := sessionActivityLabel(rec.Tempo, rec.State)
+				label := sessionActivityLabel(tempo, state)
 				fmt.Fprintf(&sb, "Session %s is still live (%s) — this result may be partial.\n\n", sessionID, label)
 			} else {
 				fmt.Fprintf(&sb, "Session %s has no live worker — this is its final recorded answer.\n\n", sessionID)
