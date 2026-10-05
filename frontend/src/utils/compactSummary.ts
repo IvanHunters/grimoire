@@ -19,6 +19,7 @@ export interface CompactStats {
   thinking_blocks_dropped?: number
   usage_blocks_dropped?: number
   attachments_dropped?: number
+  images_evicted?: number
   ledger_path?: string
 }
 
@@ -33,6 +34,7 @@ export function formatCompactResult(s: CompactStats): string {
   const add = (n: number | undefined, one: string, many: string) => {
     if (n && n > 0) did.push(`${n} ${n === 1 ? one : many}`)
   }
+  add(s.images_evicted, 'image evicted', 'images evicted')
   add(s.tool_results_evicted, 'tool result evicted', 'tool results evicted')
   add(s.tool_uses_evicted, 'tool call trimmed', 'tool calls trimmed')
   add(s.stubs_recompressed, 'stub re-compressed', 'stubs re-compressed')

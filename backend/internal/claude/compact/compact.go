@@ -268,7 +268,20 @@ type Options struct {
 	// dumps; old ones were superseded by later reads/edits. Set <=0 to
 	// disable (no attachment eviction). Default 40.
 	KeepRecentAttachments int
+
+	// KeepRecentImages leaves the last N inline image blocks (pasted
+	// screenshots in user/assistant message content, NOT images inside a
+	// tool_result — those ride the tool_result path) verbatim and replaces
+	// the base64 payload of older ones with a short text stub. Inline
+	// images are the single heaviest thing a transcript carries and the
+	// usual reason a small-looking session fills the context window, yet
+	// nothing else here touches them. Default 4. Set negative to disable.
+	KeepRecentImages int
 }
+
+// imageEvictMinBytes is the base64 payload size below which an inline image
+// is left alone — stubbing a tiny icon would not pay for the churn.
+const imageEvictMinBytes = 1024
 
 // DefaultRestubTailBytes is how much of an already-evicted payload a
 // re-compressed stub keeps: enough to recognise what the call
@@ -318,6 +331,9 @@ func (o *Options) defaults() {
 	if o.KeepRecentAttachments == 0 {
 		o.KeepRecentAttachments = 40
 	}
+	if o.KeepRecentImages == 0 {
+		o.KeepRecentImages = 4
+	}
 	// Boolean defaults are zero-valued, but the "drop sidecar / drop
 	// thinking / drop file-history" set are universally safe, so we
 	// flip them on unless caller explicitly opted out via a pointer.
@@ -363,6 +379,7 @@ type Stats struct {
 	MetaSidecarDropped          int    `json:"meta_sidecar_dropped"`
 	ThinkingBlocksDropped       int    `json:"thinking_blocks_dropped"`
 	AttachmentsDropped          int    `json:"attachments_dropped"`
+	ImagesEvicted               int    `json:"images_evicted"`
 	StubsRecompressed           int    `json:"stubs_recompressed"`
 	UsageBlocksDropped          int    `json:"usage_blocks_dropped"`
 	// NoChange is true when compaction evicted/dropped nothing, so the
@@ -542,6 +559,41 @@ func Compact(sourcePath string, opts Options, ledgerOut io.Writer) (*Result, err
 				stats.UsageBlocksDropped++
 				dirty[i] = true
 			}
+		}
+	}
+
+	// Pass 2c: evict large INLINE images — pasted screenshots that live as
+	// `image` blocks directly in message content (images nested inside a
+	// tool_result ride the tool_result path instead). Keep the most-recent
+	// KeepRecentImages verbatim, replace older base64 payloads with a short
+	// text stub. Done in place (image block -> text block at the same
+	// index), so the tool-ref positions collected in Pass 3 stay valid.
+	if opts.KeepRecentImages >= 0 {
+		type imgRef struct{ line, idx, size int }
+		var imgRefs []imgRef
+		for i, m := range parsed {
+			if m == nil || dropLine[i] {
+				continue
+			}
+			for bi, b := range messageContent(m) {
+				if b["type"] == "image" {
+					if sz := imageDataLen(b); sz > imageEvictMinBytes {
+						imgRefs = append(imgRefs, imgRef{line: i, idx: bi, size: sz})
+					}
+				}
+			}
+		}
+		cutoff := len(imgRefs) - opts.KeepRecentImages
+		for k := 0; k < cutoff; k++ {
+			ref := imgRefs[k]
+			blk := messageContent(parsed[ref.line])[ref.idx]
+			for key := range blk {
+				delete(blk, key)
+			}
+			blk["type"] = "text"
+			blk["text"] = fmt.Sprintf("%s image %dB]", StubMarker, ref.size)
+			stats.ImagesEvicted++
+			dirty[ref.line] = true
 		}
 	}
 
@@ -856,6 +908,17 @@ func summariseContent(v any, maxTailBytes int) (int, string) {
 		buf, _ := json.Marshal(v)
 		return len(buf), utf8SafeTail(string(buf), maxTailBytes)
 	}
+}
+
+// imageDataLen returns the base64 payload length of an inline `image`
+// content block, or 0 when the block carries no source data.
+func imageDataLen(blk map[string]any) int {
+	src, ok := blk["source"].(map[string]any)
+	if !ok {
+		return 0
+	}
+	d, _ := src["data"].(string)
+	return len(d)
 }
 
 // evictToolUseInput walks the input map and replaces large string

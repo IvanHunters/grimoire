@@ -108,6 +108,7 @@ func runCompact(cmd *cobra.Command, args []string) error {
 		fmt.Sprintf("  tool_results:       %d total, %d evicted", s.ToolResults, s.ToolResultsEvicted),
 		fmt.Sprintf("  tool_uses:          %d total, %d evicted", s.ToolUses, s.ToolUsesEvicted),
 		fmt.Sprintf("  stubs recompressed: %d", s.StubsRecompressed),
+		fmt.Sprintf("  images evicted:     %d", s.ImagesEvicted),
 		fmt.Sprintf("  thinking dropped:   %d", s.ThinkingBlocksDropped),
 		fmt.Sprintf("  usage dropped:      %d", s.UsageBlocksDropped),
 		fmt.Sprintf("  bytes:              %d to %d", s.BytesBefore, s.BytesAfter),

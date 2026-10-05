@@ -2746,6 +2746,7 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 			fmt.Fprintf(&sb, "Compacted session %s\n", sessionID)
 			fmt.Fprintf(&sb, "  lines: %d\n", res.Stats.Lines)
 			fmt.Fprintf(&sb, "  tool_results total: %d  evicted: %d\n", res.Stats.ToolResults, res.Stats.ToolResultsEvicted)
+			fmt.Fprintf(&sb, "  images evicted:     %d\n", res.Stats.ImagesEvicted)
 			fmt.Fprintf(&sb, "  bytes: %s to %s\n", humanBytes(res.Stats.BytesBefore), humanBytes(res.Stats.BytesAfter))
 			fmt.Fprintf(&sb, "  approx tokens: %d to %d (saved ~%d)\n",
 				res.Stats.ApproxTokensBefore, res.Stats.ApproxTokensAfter,

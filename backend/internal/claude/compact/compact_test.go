@@ -271,6 +271,102 @@ func TestCompact_ChainRepairOnDrop(t *testing.T) {
 	}
 }
 
+// Pasted screenshots (inline image blocks in user/assistant messages, NOT
+// inside a tool_result) are the heaviest single thing a transcript carries
+// and the main reason a small-looking session fills the context window.
+// Compaction must evict the old ones to a stub while keeping the most
+// recent KeepRecentImages verbatim.
+func TestCompact_EvictsOldInlineImages(t *testing.T) {
+	dir := t.TempDir()
+	big := strings.Repeat("A", 5000)
+	img := func(data string) map[string]any {
+		return map[string]any{"type": "image", "source": map[string]any{
+			"type": "base64", "media_type": "image/png", "data": data,
+		}}
+	}
+	fixture := []map[string]any{
+		{"type": "user", "uuid": "U1", "message": map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "text", "text": "old shot"}, img(big),
+		}}},
+		{"type": "user", "uuid": "U2", "parentUuid": "U1", "message": map[string]any{"role": "user", "content": []any{
+			img(big),
+		}}},
+		{"type": "user", "uuid": "U3", "parentUuid": "U2", "message": map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "text", "text": "recent shot"}, img(big),
+		}}},
+	}
+	path := writeFixture(t, dir, fixture)
+
+	res, err := Compact(path, Options{KeepRecentImages: 1}, nil)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if res.Stats.ImagesEvicted != 2 {
+		t.Fatalf("ImagesEvicted = %d, want 2 (U1,U2 evicted, U3 kept)", res.Stats.ImagesEvicted)
+	}
+
+	lines, err := readLines(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imagesLeft := 0
+	keptBig := false
+	for _, l := range lines {
+		var m map[string]any
+		if json.Unmarshal([]byte(l), &m) != nil {
+			continue
+		}
+		if strings.Contains(l, big) {
+			keptBig = true // only the kept image still carries the payload
+		}
+		msg, _ := m["message"].(map[string]any)
+		content, _ := msg["content"].([]any)
+		for _, b := range content {
+			if bm, ok := b.(map[string]any); ok && bm["type"] == "image" {
+				imagesLeft++
+			}
+		}
+	}
+	if imagesLeft != 1 {
+		t.Errorf("imagesLeft = %d, want 1 (only the most recent)", imagesLeft)
+	}
+	if !keptBig {
+		t.Error("the kept recent image lost its payload")
+	}
+}
+
+// Several images in ONE message must evict correctly: eviction mutates the
+// block in place (image -> text at the same index), so a second image in
+// the same message keeps its index. Guards the index-aliasing assumption.
+func TestCompact_EvictsMultipleImagesInOneMessage(t *testing.T) {
+	dir := t.TempDir()
+	big := strings.Repeat("Z", 5000)
+	img := func() map[string]any {
+		return map[string]any{"type": "image", "source": map[string]any{
+			"type": "base64", "media_type": "image/png", "data": big,
+		}}
+	}
+	fixture := []map[string]any{
+		{"type": "user", "uuid": "U1", "message": map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "text", "text": "three shots"}, img(), img(), img(),
+		}}},
+	}
+	path := writeFixture(t, dir, fixture)
+
+	res, err := Compact(path, Options{KeepRecentImages: 1}, nil)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if res.Stats.ImagesEvicted != 2 {
+		t.Fatalf("ImagesEvicted = %d, want 2", res.Stats.ImagesEvicted)
+	}
+	lines, _ := readLines(path)
+	imagesLeft := strings.Count(strings.Join(lines, "\n"), `"type":"image"`)
+	if imagesLeft != 1 {
+		t.Errorf("imagesLeft = %d, want 1", imagesLeft)
+	}
+}
+
 // Compaction must NOT drop ai-title events, even with DropMetaSidecar on.
 // They are how the session gets its display name (last ai-title wins in
 // discovery.ReadHeader); dropping them silently renames every compacted
