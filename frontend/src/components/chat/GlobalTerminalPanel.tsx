@@ -5,7 +5,7 @@ import { TerminalChat, type TerminalChatHandle } from './TerminalChat'
 import { sessionsAPI, type SessionStatus } from '../../api/sessions'
 import { useSessionStatus } from '../../hooks/useSessionStatus'
 import { markSessionOpen, markSessionClosed } from '../../utils/openSessions'
-import { formatCompactResult } from '../../utils/compactSummary'
+import { runCompact } from '../../utils/runCompact'
 
 interface GlobalTab {
   sessionId: string
@@ -372,23 +372,10 @@ export default function GlobalTerminalPanel({ visible, onClose, onMobileSidebarC
     setKebabOpen(false)
     setCompacting(true)
     try {
-      const r = await fetch(`/api/sessions/${encodeURIComponent(id)}/compact`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ generate_ledger: true }),
-      })
-      if (r.status === 404) {
-        // No on-disk transcript yet — nothing to compact, just restart.
-        console.info('[compact] skipped: no transcript on disk yet')
-      } else if (!r.ok) {
-        throw new Error(`HTTP ${r.status}`)
-      } else {
-        const j = await r.json()
-        alert(formatCompactResult(j))
-      }
-      handleRestartActive()
-    } catch (err) {
-      alert('Compact failed: ' + (err as Error).message)
+      // Shared orchestrator surfaces a 404 instead of hiding it and offers
+      // the drop-usage pass when a default compaction barely helped.
+      const { restart } = await runCompact(id)
+      if (restart) handleRestartActive()
     } finally {
       setCompacting(false)
     }

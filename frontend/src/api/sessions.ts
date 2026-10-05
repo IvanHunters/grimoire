@@ -1,5 +1,17 @@
 import apiClient from './client'
 import type { ClaudeSession } from '../types/claude'
+import type { CompactStats } from '../utils/compactSummary'
+
+// CompactOutcome is the result of a Compact request, flattened so the
+// caller never has to branch on an HTTP status or catch a throw. A 404
+// (the id does not resolve to a transcript) is a distinct, expected
+// outcome rather than an error — the button used to swallow it silently,
+// which read as "Compact does nothing".
+export interface CompactOutcome {
+  kind: 'ok' | 'notfound' | 'error'
+  stats?: CompactStats
+  message?: string
+}
 
 // SessionStatus is the live state of a session — fresh from the claude
 // daemon (when daemon-backed) or synthesized (for subprocess sessions).
@@ -223,6 +235,33 @@ export const sessionsAPI = {
       headers: { 'Content-Type': 'multipart/form-data' },
     })
     return response.data
+  },
+
+  // Deterministically shrink a session's on-disk transcript. Uses raw
+  // fetch (not apiClient) so a 404 is a value, not a throw: the backend
+  // returns 404 when the id does not resolve to any transcript, which is
+  // an expected case the caller must show rather than hide. dropUsage adds
+  // the heavier pass that also strips message.usage — the bulk left on an
+  // already-stubbed session. generate_ledger is always on.
+  compactSession: async (
+    sessionId: string,
+    opts: { dropUsage?: boolean } = {},
+  ): Promise<CompactOutcome> => {
+    try {
+      const body: Record<string, unknown> = { generate_ledger: true }
+      if (opts.dropUsage) body.drop_usage = true
+      const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/compact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      if (r.status === 404) return { kind: 'notfound' }
+      if (!r.ok) return { kind: 'error', message: `HTTP ${r.status}` }
+      const stats = (await r.json()) as CompactStats
+      return { kind: 'ok', stats }
+    } catch (err) {
+      return { kind: 'error', message: (err as Error).message }
+    }
   },
 }
 

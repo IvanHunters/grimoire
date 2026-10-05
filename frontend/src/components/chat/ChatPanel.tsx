@@ -6,7 +6,7 @@ import { sessionsAPI, type SessionStatus } from '../../api/sessions'
 import { useNotes } from '../../contexts/NotesContext'
 import { useSessionStatus } from '../../hooks/useSessionStatus'
 import type { TaskContextPayload } from '../../hooks/useTerminalWebSocket'
-import { formatCompactResult } from '../../utils/compactSummary'
+import { runCompact } from '../../utils/runCompact'
 
 interface ChatPanelProps {
   visible: boolean
@@ -269,39 +269,12 @@ function ChatPanel({
     setKebabOpen(false)
     setCompacting(true)
     try {
-      const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/compact`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ generate_ledger: true }),
-      })
-      if (r.status === 404) {
-        // No on-disk transcript yet (fresh session, zero turns).
-        // Nothing to compact — silently skip and just restart.
-        // User intent ≈ "give me a clean state for this session",
-        // which a plain restart already provides.
-        console.info('[compact] skipped: no transcript on disk yet')
-      } else if (!r.ok) {
-        throw new Error(`HTTP ${r.status}`)
-      } else {
-        const j = await r.json()
-        console.info('[compact]', {
-          bytes: `${j.bytes_before} to ${j.bytes_after}`,
-          tokens: `${j.approx_tokens_before} to ${j.approx_tokens_after}`,
-          evicted: `${j.tool_results_evicted}/${j.tool_results}`,
-          recompressed: j.stubs_recompressed,
-          archive: j.archive_path, ledger: j.ledger_path,
-        })
-        // Visible result — without this the user can't tell whether
-        // Compact did anything, which read as "compact doesn't work"
-        // (it was a silent no-op on already-compacted sessions).
-        alert(formatCompactResult(j))
-      }
+      // Shared orchestrator surfaces a 404 instead of hiding it and offers
+      // the drop-usage pass when a default compaction barely helped.
+      const { restart } = await runCompact(sessionId)
       // Restart via the same path the manual Restart button uses —
       // throttle is shared so a fast double-fire is safe.
-      handleRestart()
-    } catch (err) {
-      console.error('compact failed', err)
-      alert('Compact failed: ' + (err as Error).message)
+      if (restart) handleRestart()
     } finally {
       setCompacting(false)
     }
