@@ -130,7 +130,10 @@ func applyTranscriptEvent(tr *Transcript, line []byte, lineNum int) {
 			tr.Header.StartedAt = t
 		}
 	}
-	if tr.Header.Name == "" && ev.Type == "ai-title" && ev.AITitle != "" {
+	// ai-title is last-wins (see discovery.ReadHeader): claude appends a
+	// new ai-title each time it refines the topic, and ReadTranscript scans
+	// the whole file, so the final assignment is the current name.
+	if ev.Type == "ai-title" && ev.AITitle != "" {
 		tr.Header.Name = ev.AITitle
 	}
 

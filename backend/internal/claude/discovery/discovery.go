@@ -239,12 +239,13 @@ func ReadHeader(path string) (Session, error) {
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	// Scan the whole header window rather than stopping at the first
+	// complete set of fields. ai-title is last-wins (a session can be
+	// retitled by a later event), so an early exit on Name != "" would
+	// pin the first, stale title. The window is capped at maxHeaderLines
+	// and the result is cached by (mtime,size), so this stays cheap.
 	for i := 0; i < maxHeaderLines && scanner.Scan(); i++ {
 		applyHeaderEvent(&s, scanner.Bytes())
-		// Early exit: we have everything we need.
-		if s.Cwd != "" && s.FirstPrompt != "" && s.Name != "" && s.GitBranch != "" {
-			break
-		}
 	}
 	if err := scanner.Err(); err != nil && err != io.EOF {
 		return Session{}, fmt.Errorf("scan: %w", err)
@@ -328,7 +329,12 @@ func applyHeaderEvent(s *Session, line []byte) {
 			s.StartedAt = t
 		}
 	}
-	if s.Name == "" && ev.Type == "ai-title" && ev.AITitle != "" {
+	// ai-title is LAST-wins, unlike the immutable fields above. Claude
+	// appends a new ai-title event each time it refines the session's
+	// topic; the newest is the current name. Keeping the first pinned an
+	// early, often wrong guess (e.g. a session titled "WHMCS integration"
+	// up top but later retitled "flokinet map transcription").
+	if ev.Type == "ai-title" && ev.AITitle != "" {
 		s.Name = ev.AITitle
 	}
 	if s.FirstPrompt == "" && ev.Type == "user" && len(ev.Message) > 0 {

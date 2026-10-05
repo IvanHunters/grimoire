@@ -28,11 +28,11 @@ func fixtureJSONL(t *testing.T, dir, sessionID string, extraLines ...string) str
 
 func TestSanitizeCwd(t *testing.T) {
 	cases := map[string]string{
-		"/private/tmp/foo":     "-private-tmp-foo",
-		"/Users/me/git/proj":   "-Users-me-git-proj",
-		"/tmp/claude-abc":      "-tmp-claude-abc",
-		"/":                    "-",
-		"relative/path":        "relative-path",
+		"/private/tmp/foo":   "-private-tmp-foo",
+		"/Users/me/git/proj": "-Users-me-git-proj",
+		"/tmp/claude-abc":    "-tmp-claude-abc",
+		"/":                  "-",
+		"relative/path":      "relative-path",
 	}
 	for input, want := range cases {
 		got := SanitizeCwd(input)
@@ -73,6 +73,29 @@ func TestReadHeader_MinimalFixture(t *testing.T) {
 	}
 	if s.SizeBytes == 0 {
 		t.Errorf("SizeBytes should be > 0")
+	}
+}
+
+// A session's ai-title is not fixed: claude appends a NEW ai-title event
+// each time it sharpens the topic, so the newest is the current name. The
+// first one is an early, often wrong guess. ReadHeader used to keep the
+// first (and early-exit before ever seeing the rest), which showed a stale
+// "WHMCS integration" name on a session later retitled "flokinet map".
+func TestReadHeader_LastAITitleWins(t *testing.T) {
+	tmp := t.TempDir()
+	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	// Base fixture emits ai-title "Test session title" then the first user
+	// prompt; a later ai-title must supersede it.
+	path := fixtureJSONL(t, tmp, sid,
+		`{"type":"assistant","sessionId":"`+sid+`","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}`,
+		`{"type":"ai-title","aiTitle":"flokinet map transcription documentation","sessionId":"`+sid+`"}`,
+	)
+	s, err := ReadHeader(path)
+	if err != nil {
+		t.Fatalf("ReadHeader: %v", err)
+	}
+	if s.Name != "flokinet map transcription documentation" {
+		t.Errorf("Name: got %q, want the newest ai-title", s.Name)
 	}
 }
 

@@ -53,6 +53,29 @@ func TestReadTranscript_FiltersMetadataEvents(t *testing.T) {
 	}
 }
 
+// The transcript header name follows the newest ai-title, same as the
+// sidebar (discovery.ReadHeader). A session re-titled mid-conversation
+// must open under its current name, not the first guess.
+func TestReadTranscript_LastAITitleWins(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "abc-def-5678.jsonl")
+	content := strings.Join([]string{
+		`{"type":"ai-title","aiTitle":"FlokiNet WHMCS integration discussion"}`,
+		`{"type":"user","uuid":"u1","timestamp":"2026-06-10T12:00:00Z","cwd":"/x","gitBranch":"main","message":{"role":"user","content":"hello"}}`,
+		`{"type":"ai-title","aiTitle":"flokinet map transcription documentation"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := ReadTranscript(path)
+	if err != nil {
+		t.Fatalf("ReadTranscript: %v", err)
+	}
+	if tr.Header.Name != "flokinet map transcription documentation" {
+		t.Errorf("header Name: got %q, want the newest ai-title", tr.Header.Name)
+	}
+}
+
 func TestReadTranscript_CollectsToolNames(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "tools.jsonl")
@@ -135,10 +158,10 @@ func TestReadTranscript_LineNumbersAreSourceJSONLLines(t *testing.T) {
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "lines.jsonl")
 	content := strings.Join([]string{
-		`{"type":"permission-mode"}`,                                                                 // line 1 (skipped)
-		`{"type":"ai-title","aiTitle":"T"}`,                                                          // line 2 (skipped)
-		`{"type":"user","uuid":"u1","message":{"role":"user","content":"q"}}`,                        // line 3
-		`{"type":"attachment"}`,                                                                      // line 4 (skipped)
+		`{"type":"permission-mode"}`,                                          // line 1 (skipped)
+		`{"type":"ai-title","aiTitle":"T"}`,                                   // line 2 (skipped)
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"q"}}`, // line 3
+		`{"type":"attachment"}`,                                               // line 4 (skipped)
 		`{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"text","text":"a"}]}}`, // line 5
 	}, "\n") + "\n"
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
