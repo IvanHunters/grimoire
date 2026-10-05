@@ -158,6 +158,45 @@ func resolveResumeTarget(resumeID string, lookup resumeSessionLookup) (uuid stri
 	return uuid, cwd
 }
 
+// daemonUUIDLookup reads a session's recorded transcript uuid from
+// storage. Narrow interface so storageResumeTarget is unit-testable
+// without Mongo. *storage.SessionStorage satisfies it.
+type daemonUUIDLookup interface {
+	GetSessionDaemonUUID(ctx context.Context, sessionID string) (string, error)
+}
+
+// storageResumeTarget returns the transcript uuid a session with no live
+// worker should RESUME from: its recorded daemon_uuid, but only when that
+// transcript still exists on disk. Returns "" to let the caller spawn
+// fresh.
+//
+// Why this exists: a reused terminal slot (grimoire id like global-*/note-*
+// or a short handle) keeps its real transcript pointer in Mongo's
+// daemon_uuid, but the WS-init auto-resume only fires for 36-char UUID ids
+// and resolveResumeTarget reads the pointer from the in-memory manager, not
+// the DB. So when such a slot's worker has exited (backend restart, worker
+// died), opening it found nothing to resume and dispatched a fresh spare —
+// showing an empty or, via the newest-in-cwd fallback, an unrelated
+// session. Reading the DB pointer here routes the open to a deterministic
+// resume of the session's own history instead.
+func storageResumeTarget(sessionID string, store daemonUUIDLookup) string {
+	if sessionID == "" || store == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	uuid, err := store.GetSessionDaemonUUID(ctx, sessionID)
+	if err != nil || uuid == "" || uuid == sessionID {
+		return ""
+	}
+	// Only resume from a transcript that actually exists; otherwise the
+	// caller downgrades to a fresh spawn.
+	if _, err := discovery.SessionPath(uuid); err != nil {
+		return ""
+	}
+	return uuid
+}
+
 // wsWriter serializes concurrent WebSocket writes.
 // gorilla/websocket allows one concurrent writer — without this, streamPTYOutput
 // and handleEvents racing on the same conn cause random connection closes.
@@ -350,6 +389,25 @@ func (h *Handler) handleInit(ctx context.Context, conn *wsWriter, msg *WSMessage
 		}
 	}
 
+	// Grimoire ids (global-*, note-*, short handles) never satisfy
+	// isLikelyUUID, so the UUID auto-resume above skips them. When such a
+	// session has no live worker but its recorded daemon_uuid still has a
+	// transcript on disk, resume that transcript instead of letting the
+	// default switch branch dispatch a fresh spare — which shows an empty
+	// or unrelated conversation and piles up worker links (the reused
+	// terminal-slot bug). Runs BEFORE the workingDir resolution below so the
+	// resume branch picks the cwd from the transcript header.
+	if msg.AttachToSessionID == "" && msg.ResumeFromSessionID == "" && !isLikelyUUID(msg.SessionID) &&
+		h.liveWorkerForSession(msg.SessionID) == "" {
+		if uuid := storageResumeTarget(msg.SessionID, h.sessionStorage); uuid != "" {
+			msg.ResumeFromSessionID = uuid
+			h.logger.Info("init: grimoire session has no live worker, resuming its recorded transcript",
+				slog.String("session_id", msg.SessionID),
+				slog.String("resume_from", uuid),
+			)
+		}
+	}
+
 	// Determine working directory. For resume flows we override with the
 	// historical session's cwd — claude resolves the transcript via
 	// (cwd, sessionId), so the cwd must match. For attach flows the
@@ -420,15 +478,27 @@ func (h *Handler) handleInit(ctx context.Context, conn *wsWriter, msg *WSMessage
 					slog.String("cwd", workingDir),
 				)
 			} else {
-				h.logger.Error("resume target has no cwd in header (no archive or roster fallback)",
+				// No cwd anywhere: header truncated, no archive sibling, no
+				// live roster entry. This used to close the connection with
+				// an error, stranding the tab on a spinner — and the
+				// grimoire-resume routing above now reaches here for
+				// compacted sessions that previously spawned fresh. Downgrade
+				// to a fresh spawn in the best-known cwd, exactly like the
+				// "transcript not found" sibling branch above, so the tab
+				// always boots instead of erroring.
+				h.logger.Warn("resume target has no resolvable cwd, downgrading to fresh spawn",
 					slog.String("resume_from", msg.ResumeFromSessionID),
 					slog.Any("error", hdrErr),
 				)
-				conn.WriteJSON(WSResponse{
-					Type:  "error",
-					Error: "Could not determine cwd for resume",
-				})
-				return
+				workingDir = resolvedCwd
+				if workingDir == "" {
+					if wd, ddErr := claude.DetermineWorkingDir(msg.CurrentNote, folderProjectPath, msg.SessionID); ddErr == nil {
+						workingDir = wd
+					}
+				}
+				msg.ResumeFromSessionID = ""
+				msg.ResumeFork = false
+				goto resumeResolved
 			}
 		} else {
 			h.logger.Info("resume cwd resolved",

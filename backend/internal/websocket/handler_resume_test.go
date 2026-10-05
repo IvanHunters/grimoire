@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,59 @@ import (
 	"github.com/ivanohotnikov/markdown-editor/internal/claude"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/daemon"
 )
+
+// fakeDaemonUUIDStore is a hand-rolled daemonUUIDLookup: grimoire id ->
+// recorded daemon_uuid, standing in for Mongo in unit tests.
+type fakeDaemonUUIDStore map[string]string
+
+func (f fakeDaemonUUIDStore) GetSessionDaemonUUID(_ context.Context, sessionID string) (string, error) {
+	if u, ok := f[sessionID]; ok {
+		return u, nil
+	}
+	return "", fmt.Errorf("not found: %s", sessionID)
+}
+
+// storageResumeTarget must turn a terminated session's recorded daemon_uuid
+// into a resume target when (and only when) that transcript still exists on
+// disk. This is what stops a reused terminal slot, whose worker has exited,
+// from dispatching a fresh empty spare (or opening an unrelated session via
+// the newest-in-cwd fallback) instead of resuming its own history.
+func TestStorageResumeTarget(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECTS_DIR", root)
+
+	const (
+		grimoire = "bbe155bf"
+		realUUID = "33333333-3333-3333-3333-333333333333"
+		goneUUID = "44444444-4444-4444-4444-444444444444"
+	)
+	writeTranscript(t, root, "proj-x", realUUID) // goneUUID deliberately has none
+
+	store := fakeDaemonUUIDStore{
+		grimoire:    realUUID,
+		"slot-gone": goneUUID,
+		"slot-self": "slot-self",
+	}
+
+	cases := []struct {
+		name, id string
+		store    daemonUUIDLookup
+		want     string
+	}{
+		{"grimoire slot resumes its recorded transcript", grimoire, store, realUUID},
+		{"recorded transcript gone from disk -> empty (spawn fresh)", "slot-gone", store, ""},
+		{"daemon_uuid equal to session id -> empty", "slot-self", store, ""},
+		{"unknown session -> empty", "nope", store, ""},
+		{"nil store -> empty", grimoire, nil, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := storageResumeTarget(c.id, c.store); got != c.want {
+				t.Fatalf("want %q, got %q", c.want, got)
+			}
+		})
+	}
+}
 
 // daemonWorkerAlive must route a cached-but-dead daemon session back to
 // resume (returns false) so a daemon respawn does not leave the terminal
