@@ -226,7 +226,8 @@ type Options struct {
 	// DropMetaSidecar removes lightweight metadata events that grimoire
 	// and the daemon write but claude does not consume on --resume:
 	// `system`, `mode`, `permission-mode`, `pr-link`, `last-prompt`,
-	// `queue-operation`, `worktree-state`, `ai-title`. Default true.
+	// `queue-operation`, `worktree-state`. Default true. NOTE: `ai-title`
+	// is intentionally kept (it is the session's display name).
 	DropMetaSidecar bool
 
 	// DropThinking strips assistant `thinking` blocks from message
@@ -327,6 +328,11 @@ func (o *Options) defaults() {
 // metaSidecarTypes are entire event types that grimoire / the daemon
 // write but claude does not read back on --resume. Removing them is
 // pure shrink with zero context impact.
+// ai-title is deliberately NOT here. It is grimoire-side and unread by
+// claude on --resume, but it is the session's display name (last ai-title
+// wins in discovery.ReadHeader). Dropping it silently renamed every
+// compacted session to its first user prompt. It is one tiny line per
+// retitle, so keeping it costs almost nothing.
 var metaSidecarTypes = map[string]bool{
 	"system":          true,
 	"mode":            true,
@@ -335,7 +341,6 @@ var metaSidecarTypes = map[string]bool{
 	"last-prompt":     true,
 	"queue-operation": true,
 	"worktree-state":  true,
-	"ai-title":        true,
 }
 
 // Stats reports what the compact pass did. Surfaced to the caller for

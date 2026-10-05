@@ -271,6 +271,51 @@ func TestCompact_ChainRepairOnDrop(t *testing.T) {
 	}
 }
 
+// Compaction must NOT drop ai-title events, even with DropMetaSidecar on.
+// They are how the session gets its display name (last ai-title wins in
+// discovery.ReadHeader); dropping them silently renames every compacted
+// session to its first user prompt. Other meta events still drop.
+func TestCompact_PreservesAITitle(t *testing.T) {
+	dir := t.TempDir()
+	fixture := []map[string]any{
+		{"type": "ai-title", "uuid": "T1", "aiTitle": "мап flokinet", "sessionId": "s1"},
+		{"type": "mode", "uuid": "M", "parentUuid": "T1", "mode": "default"},
+		{"type": "assistant", "uuid": "A", "parentUuid": "M", "message": map[string]any{"role": "assistant", "content": []any{
+			map[string]any{"type": "text", "text": "hi"},
+		}}},
+	}
+	path := writeFixture(t, dir, fixture)
+
+	res, err := Compact(path, Options{DropMetaSidecar: true, KeepRecentToolResults: 10}, nil)
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if res.Stats.MetaSidecarDropped != 1 { // only the mode event, not ai-title
+		t.Fatalf("expected 1 meta-sidecar dropped (mode only), got %d", res.Stats.MetaSidecarDropped)
+	}
+
+	lines, err := readLines(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundTitle := false
+	for _, line := range lines {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) != nil {
+			continue
+		}
+		if m["type"] == "ai-title" && m["aiTitle"] == "мап flokinet" {
+			foundTitle = true
+		}
+		if m["type"] == "mode" {
+			t.Fatal("mode meta event must still be dropped")
+		}
+	}
+	if !foundTitle {
+		t.Fatal("ai-title event was dropped; compacted session would lose its name")
+	}
+}
+
 // A compact that evicts/drops nothing must be a TRUE no-op: no archive
 // sidecar created, source left byte-identical, Stats.NoChange set.
 // Regression guard for repeated "Compact" clicks piling up identical
