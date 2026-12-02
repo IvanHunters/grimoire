@@ -189,7 +189,7 @@ func registerNoteTools(s *server.MCPServer, ctx *MCPContext) {
 		),
 		func(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			folder := request.GetString("folder", "")
-			recursive := request.GetString("recursive", "") == "true"
+			recursive := boolArg(request, "recursive", false)
 			timeoutCtx, cancel := context.WithTimeout(reqCtx, 5*time.Second)
 			defer cancel()
 
@@ -353,7 +353,7 @@ func registerNoteTools(s *server.MCPServer, ctx *MCPContext) {
 			summaryOnly := request.GetBool("summary_only", true)
 			limit := int(request.GetFloat("limit", 20))
 			folder := request.GetString("folder", "")
-			recursive := request.GetString("recursive", "true") != "false"
+			recursive := boolArg(request, "recursive", true)
 			if limit <= 0 || limit > 100 {
 				limit = 20
 			}
@@ -441,7 +441,7 @@ func registerNoteTools(s *server.MCPServer, ctx *MCPContext) {
 		),
 		func(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			folder := request.GetString("folder", "")
-			recursive := request.GetString("recursive", "") == "true"
+			recursive := boolArg(request, "recursive", false)
 			timeoutCtx, cancel := context.WithTimeout(reqCtx, 5*time.Second)
 			defer cancel()
 
@@ -1141,7 +1141,7 @@ func registerNoteTools(s *server.MCPServer, ctx *MCPContext) {
 			days := int(request.GetFloat("days", 7))
 			limit := int(request.GetFloat("limit", 20))
 			folder := request.GetString("folder", "")
-			recursive := request.GetString("recursive", "true") != "false"
+			recursive := boolArg(request, "recursive", true)
 
 			timeoutCtx, cancel := context.WithTimeout(reqCtx, 5*time.Second)
 			defer cancel()
@@ -1785,7 +1785,7 @@ func registerNoteTools(s *server.MCPServer, ctx *MCPContext) {
 			}
 
 			filterFolder := request.GetString("filter_folder", "")
-			filterFolderRecursive := request.GetString("filter_folder_recursive", "") == "true"
+			filterFolderRecursive := boolArg(request, "filter_folder_recursive", false)
 			filterTag := request.GetString("filter_tag", "")
 			filterTitle := request.GetString("filter_title", "")
 

@@ -74,7 +74,7 @@ func registerSkillTools(s *server.MCPServer, ctx *MCPContext) {
 			desc := req.GetString("description", "")
 			body := req.GetString("content", "")
 			allowed := req.GetString("allowed_tools", "")
-			disableModel := req.GetString("disable_model_invocation", "") == "true"
+			disableModel := boolArg(req, "disable_model_invocation", false)
 			if name == "" || desc == "" || body == "" {
 				return mcpTextResult("Error: name, description, and content are required"), nil
 			}
@@ -131,7 +131,7 @@ func registerSkillTools(s *server.MCPServer, ctx *MCPContext) {
 		),
 		func(reqCtx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			name := req.GetString("name", "")
-			if req.GetString("confirm", "") != "true" {
+			if !boolArg(req, "confirm", false) {
 				return mcpTextResult("Refusing to delete: set confirm=true"), nil
 			}
 			tctx, cancel := context.WithTimeout(reqCtx, 5*time.Second)

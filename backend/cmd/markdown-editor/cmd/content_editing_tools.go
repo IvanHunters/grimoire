@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -38,7 +37,7 @@ func registerContentEditingTools(s *server.MCPServer, ctx *MCPContext) {
 			noteID := request.GetString("note_id", "")
 			oldText := request.GetString("old_text", "")
 			newText := request.GetString("new_text", "")
-			replaceAll := request.GetString("replace_all", "") == "true"
+			replaceAll := boolArg(request, "replace_all", false)
 
 			timeoutCtx, cancel := context.WithTimeout(reqCtx, 5*time.Second)
 			defer cancel()
@@ -458,7 +457,7 @@ func registerContentEditingTools(s *server.MCPServer, ctx *MCPContext) {
 		func(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			noteID := request.GetString("note_id", "")
 			text := request.GetString("text", "")
-			deleteAll := request.GetString("delete_all", "") == "true"
+			deleteAll := boolArg(request, "delete_all", false)
 
 			timeoutCtx, cancel := context.WithTimeout(reqCtx, 5*time.Second)
 			defer cancel()
@@ -542,11 +541,10 @@ func registerContentEditingTools(s *server.MCPServer, ctx *MCPContext) {
 		),
 		func(reqCtx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			noteID := request.GetString("note_id", "")
-			lineStr := request.GetString("line", "")
 			text := request.GetString("text", "")
 
-			lineNum, err := strconv.Atoi(lineStr)
-			if err != nil || lineNum < 1 {
+			lineNum := intArg(request, "line", 0)
+			if lineNum < 1 {
 				return &mcp.CallToolResult{
 					Content: []mcp.Content{
 						mcp.NewTextContent("Line number must be a valid integer >= 1"),
