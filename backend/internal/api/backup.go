@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ivanohotnikov/markdown-editor/internal/models"
+	"github.com/ivanohotnikov/markdown-editor/internal/pathutil"
 	"github.com/ivanohotnikov/markdown-editor/internal/storage"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -291,9 +292,10 @@ func extractUpload(f *zip.File, uploadsDir string) error {
 	if rel == "" {
 		return nil
 	}
-	dest := filepath.Join(uploadsDir, filepath.FromSlash(rel))
-	// Path traversal guard
-	if !strings.HasPrefix(dest, uploadsDir) {
+	// Path traversal guard: SafeJoin rejects "../" escapes and sibling
+	// directories that merely share the uploads prefix (zip-slip).
+	dest, err := pathutil.SafeJoin(uploadsDir, filepath.FromSlash(rel))
+	if err != nil {
 		return fmt.Errorf("path traversal detected: %s", f.Name)
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {

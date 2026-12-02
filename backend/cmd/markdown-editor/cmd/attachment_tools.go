@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ivanohotnikov/markdown-editor/internal/events"
+	"github.com/ivanohotnikov/markdown-editor/internal/pathutil"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -393,7 +394,10 @@ func registerAttachmentTools(s *server.MCPServer, ctx *MCPContext) {
 			// Convert URL path to filesystem path
 			// /uploads/2024/04/image.png -> ./data/uploads/2024/04/image.png
 			attachmentPath = strings.TrimPrefix(attachmentPath, "/uploads/")
-			filePath := filepath.Join(uploadsDir, attachmentPath)
+			filePath, err := pathutil.SafeJoin(uploadsDir, attachmentPath)
+			if err != nil {
+				return mcpTextResult(fmt.Sprintf("Error: invalid attachment path %q", request.GetString("attachment_path", ""))), nil
+			}
 
 			// Delete physical file
 			if err := os.Remove(filePath); err != nil {
