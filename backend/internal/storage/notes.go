@@ -119,8 +119,11 @@ func (s *MongoStorage) CreateNote(ctx context.Context, note *models.Note) error 
 	// Update tags index
 	s.tagsIndex.AddNote(note)
 
-	// Update backlinks for linked notes
-	if err := s.UpdateBacklinks(ctx, note.ID, note.OutgoingLinks); err != nil {
+	// A new note has no previous links, so every outgoing link is new: add
+	// this note to each target's backlinks. UpdateBacklinks cannot be used
+	// here because the note is already stored with its new outgoing_links, so
+	// it would read them back as "previous" and compute an empty diff.
+	if err := s.applyBacklinkDiff(ctx, note.ID, nil, note.OutgoingLinks); err != nil {
 		return fmt.Errorf("failed to update backlinks: %w", err)
 	}
 
@@ -135,6 +138,14 @@ func (s *MongoStorage) UpdateNote(ctx context.Context, note *models.Note) error 
 
 	// Parse wikilinks from content
 	note.OutgoingLinks = parseWikilinks(note.Content, note.ID)
+
+	// Capture the links the note had BEFORE this write. Diffing against the
+	// new set after the update would compare the new links to themselves and
+	// leave every target's backlinks untouched.
+	var previousLinks []string
+	if existing, gerr := s.GetNote(ctx, note.ID); gerr == nil {
+		previousLinks = existing.OutgoingLinks
+	}
 
 	update := bson.M{
 		"$set": bson.M{
@@ -161,8 +172,9 @@ func (s *MongoStorage) UpdateNote(ctx context.Context, note *models.Note) error 
 	// Update tags index
 	s.tagsIndex.AddNote(note)
 
-	// Update backlinks for linked notes
-	if err := s.UpdateBacklinks(ctx, note.ID, note.OutgoingLinks); err != nil {
+	// Update backlinks for linked notes, diffing the new set against the
+	// links captured before the update above.
+	if err := s.applyBacklinkDiff(ctx, note.ID, previousLinks, note.OutgoingLinks); err != nil {
 		return fmt.Errorf("failed to update backlinks: %w", err)
 	}
 
@@ -351,8 +363,6 @@ func (s *MongoStorage) GetAllTags() map[string]int {
 
 // UpdateBacklinks updates backlinks for notes that are referenced
 func (s *MongoStorage) UpdateBacklinks(ctx context.Context, noteID string, outgoingLinks []string) error {
-	collection := s.db.Collection(notesCollection)
-
 	// Get current note to find previous outgoing links
 	currentNote, err := s.GetNote(ctx, noteID)
 	if err != nil {
@@ -367,32 +377,37 @@ func (s *MongoStorage) UpdateBacklinks(ctx context.Context, noteID string, outgo
 		previousLinks = currentNote.OutgoingLinks
 	}
 
-	// Find links that were removed
-	removedLinks := difference(previousLinks, outgoingLinks)
+	return s.applyBacklinkDiff(ctx, noteID, previousLinks, outgoingLinks)
+}
 
-	// Find links that were added
+// applyBacklinkDiff adds noteID to the backlinks of every target in
+// outgoingLinks that was not in previousLinks, and removes it from every
+// target that was dropped. The caller passes previousLinks explicitly so the
+// diff is taken against the note's state BEFORE its own outgoing_links were
+// written: reading them back from the just-written note would compare the new
+// set to itself and never touch a single target's backlinks.
+func (s *MongoStorage) applyBacklinkDiff(ctx context.Context, noteID string, previousLinks, outgoingLinks []string) error {
+	collection := s.db.Collection(notesCollection)
+
+	removedLinks := difference(previousLinks, outgoingLinks)
 	addedLinks := difference(outgoingLinks, previousLinks)
 
-	// Remove noteID from backlinks of notes that are no longer linked
 	if len(removedLinks) > 0 {
-		_, err = collection.UpdateMany(
+		if _, err := collection.UpdateMany(
 			ctx,
 			bson.M{"id": bson.M{"$in": removedLinks}},
 			bson.M{"$pull": bson.M{"backlinks": noteID}},
-		)
-		if err != nil {
+		); err != nil {
 			return fmt.Errorf("failed to remove backlinks: %w", err)
 		}
 	}
 
-	// Add noteID to backlinks of newly linked notes
 	if len(addedLinks) > 0 {
-		_, err = collection.UpdateMany(
+		if _, err := collection.UpdateMany(
 			ctx,
 			bson.M{"id": bson.M{"$in": addedLinks}},
 			bson.M{"$addToSet": bson.M{"backlinks": noteID}},
-		)
-		if err != nil {
+		); err != nil {
 			return fmt.Errorf("failed to add backlinks: %w", err)
 		}
 	}
