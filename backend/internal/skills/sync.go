@@ -392,6 +392,9 @@ func (s *Syncer) CreateSkill(ctx context.Context, name string, fm Frontmatter, b
 
 // DeleteSkill removes a skill directory and its Mongo entries.
 func (s *Syncer) DeleteSkill(ctx context.Context, name string) error {
+	if !nameRegex.MatchString(name) {
+		return fmt.Errorf("invalid skill name: %s", name)
+	}
 	skillDir := filepath.Join(s.root, name)
 	if _, err := os.Stat(skillDir); errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("skill not found: %s", name)

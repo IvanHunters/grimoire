@@ -205,6 +205,9 @@ func listSkills(ctx *MCPContext) ([]skillSummary, error) {
 }
 
 func readSkill(ctx *MCPContext, name string) *mcp.CallToolResult {
+	if !skills.ValidName(name) {
+		return mcpTextResult(fmt.Sprintf("Error: invalid skill name %q", name))
+	}
 	root := ctx.skills.Root()
 	skillDir := filepath.Join(root, name)
 	mainPath := filepath.Join(skillDir, skills.MainFile)
@@ -241,6 +244,9 @@ func readSkill(ctx *MCPContext, name string) *mcp.CallToolResult {
 }
 
 func readSkillFile(ctx *MCPContext, name, file string) *mcp.CallToolResult {
+	if !skills.ValidName(name) {
+		return mcpTextResult(fmt.Sprintf("Error: invalid skill name %q", name))
+	}
 	clean := filepath.Clean(file)
 	if strings.HasPrefix(clean, "..") || filepath.IsAbs(clean) {
 		return mcpTextResult("Error: file must be a relative path inside the skill dir")
@@ -280,6 +286,9 @@ func createSkill(ctx *MCPContext, name, desc, body, allowed string, disableModel
 }
 
 func updateSkill(ctx *MCPContext, name, desc, body, allowed string) *mcp.CallToolResult {
+	if !skills.ValidName(name) {
+		return mcpTextResult(fmt.Sprintf("Error: invalid skill name %q", name))
+	}
 	mainPath := filepath.Join(ctx.skills.Root(), name, skills.MainFile)
 	data, err := os.ReadFile(mainPath)
 	if err != nil {
@@ -333,6 +342,9 @@ func setSkillState(ctx *MCPContext, name string, state skills.SkillOverrideState
 }
 
 func validateSkill(ctx *MCPContext, name string) *mcp.CallToolResult {
+	if !skills.ValidName(name) {
+		return mcpTextResult(fmt.Sprintf("Error: invalid skill name %q", name))
+	}
 	mainPath := filepath.Join(ctx.skills.Root(), name, skills.MainFile)
 	data, err := os.ReadFile(mainPath)
 	if err != nil {

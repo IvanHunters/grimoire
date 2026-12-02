@@ -30,6 +30,14 @@ var knownFields = map[string]bool{
 // hyphens, max 64 characters.
 var nameRegex = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 
+// ValidName reports whether name is a legal skill directory name. Because the
+// rule allows only lowercase letters, digits and hyphens, a valid name can
+// never contain a path separator or "..", so callers may safely join it under
+// the skills root without a separate traversal check.
+func ValidName(name string) bool {
+	return nameRegex.MatchString(name)
+}
+
 // ValidationIssue is a single problem found by Validate.
 type ValidationIssue struct {
 	Field   string `json:"field"`
