@@ -118,9 +118,10 @@ func registerFolderTools(s *server.MCPServer, ctx *MCPContext) {
 			timeoutCtx, cancel := context.WithTimeout(reqCtx, 10*time.Second)
 			defer cancel()
 
-			// Move all notes in folder
-			notes, err := ctx.store.ListNotes(timeoutCtx, oldPath)
-			if err != nil {
+			// Move the folder with its entire subtree (notes and subfolders)
+			// in place. Listing only exact-folder notes and then deleting the
+			// old folder dropped everything that lived in subfolders.
+			if err := ctx.store.MoveFolder(timeoutCtx, oldPath, newPath); err != nil {
 				return &mcp.CallToolResult{
 					Content: []mcp.Content{
 						mcp.NewTextContent(fmt.Sprintf("Error: %v", err)),
@@ -128,42 +129,7 @@ func registerFolderTools(s *server.MCPServer, ctx *MCPContext) {
 				}, nil
 			}
 
-			for _, note := range notes {
-				// Update note's folder and path
-				note.Folder = newPath
-				oldNotePath := note.Path
-				// Replace folder part in path
-				if strings.HasPrefix(oldNotePath, oldPath+"/") {
-					note.Path = strings.Replace(oldNotePath, oldPath+"/", newPath+"/", 1)
-				}
-
-				if err := ctx.store.UpdateNote(timeoutCtx, note); err != nil {
-					return &mcp.CallToolResult{
-						Content: []mcp.Content{
-							mcp.NewTextContent(fmt.Sprintf("Error updating note %s: %v", note.Title, err)),
-						},
-					}, nil
-				}
-			}
-
-			// Delete old folder
-			if err := ctx.store.DeleteFolder(timeoutCtx, oldPath); err != nil {
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{
-						mcp.NewTextContent(fmt.Sprintf("Error deleting old folder: %v", err)),
-					},
-				}, nil
-			}
-
-			// Create new folder
 			newFolder := &models.Folder{Path: newPath}
-			if err := ctx.store.CreateFolder(timeoutCtx, newFolder); err != nil {
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{
-						mcp.NewTextContent(fmt.Sprintf("Error creating new folder: %v", err)),
-					},
-				}, nil
-			}
 
 			// Publish events
 			ctx.eventBus.Publish(events.Event{
@@ -177,7 +143,7 @@ func registerFolderTools(s *server.MCPServer, ctx *MCPContext) {
 
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{
-					mcp.NewTextContent(fmt.Sprintf("Folder renamed: %s → %s (%d notes moved)", oldPath, newPath, len(notes))),
+					mcp.NewTextContent(fmt.Sprintf("Folder renamed: %s to %s", oldPath, newPath)),
 				},
 			}, nil
 		},
@@ -217,9 +183,10 @@ func registerFolderTools(s *server.MCPServer, ctx *MCPContext) {
 			timeoutCtx, cancel := context.WithTimeout(reqCtx, 10*time.Second)
 			defer cancel()
 
-			// Move all notes
-			notes, err := ctx.store.ListNotes(timeoutCtx, sourcePath)
-			if err != nil {
+			// Move the folder with its entire subtree (notes and subfolders)
+			// in place. Listing only exact-folder notes and then deleting the
+			// old folder dropped everything that lived in subfolders.
+			if err := ctx.store.MoveFolder(timeoutCtx, sourcePath, newPath); err != nil {
 				return &mcp.CallToolResult{
 					Content: []mcp.Content{
 						mcp.NewTextContent(fmt.Sprintf("Error: %v", err)),
@@ -227,40 +194,7 @@ func registerFolderTools(s *server.MCPServer, ctx *MCPContext) {
 				}, nil
 			}
 
-			for _, note := range notes {
-				note.Folder = newPath
-				oldNotePath := note.Path
-				if strings.HasPrefix(oldNotePath, sourcePath+"/") {
-					note.Path = strings.Replace(oldNotePath, sourcePath+"/", newPath+"/", 1)
-				}
-
-				if err := ctx.store.UpdateNote(timeoutCtx, note); err != nil {
-					return &mcp.CallToolResult{
-						Content: []mcp.Content{
-							mcp.NewTextContent(fmt.Sprintf("Error updating note %s: %v", note.Title, err)),
-						},
-					}, nil
-				}
-			}
-
-			// Delete old folder
-			if err := ctx.store.DeleteFolder(timeoutCtx, sourcePath); err != nil {
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{
-						mcp.NewTextContent(fmt.Sprintf("Error deleting old folder: %v", err)),
-					},
-				}, nil
-			}
-
-			// Create new folder
 			newFolder := &models.Folder{Path: newPath}
-			if err := ctx.store.CreateFolder(timeoutCtx, newFolder); err != nil {
-				return &mcp.CallToolResult{
-					Content: []mcp.Content{
-						mcp.NewTextContent(fmt.Sprintf("Error creating new folder: %v", err)),
-					},
-				}, nil
-			}
 
 			// Publish events
 			ctx.eventBus.Publish(events.Event{
@@ -274,7 +208,7 @@ func registerFolderTools(s *server.MCPServer, ctx *MCPContext) {
 
 			return &mcp.CallToolResult{
 				Content: []mcp.Content{
-					mcp.NewTextContent(fmt.Sprintf("Folder moved: %s → %s (%d notes moved)", sourcePath, newPath, len(notes))),
+					mcp.NewTextContent(fmt.Sprintf("Folder moved: %s to %s", sourcePath, newPath)),
 				},
 			}, nil
 		},
