@@ -81,8 +81,7 @@ func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	p, err := store.GetProject(ctx, id)
-	if err != nil {
-		http.Error(w, "project not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get project", err) {
 		return
 	}
 
@@ -181,8 +180,7 @@ func (h *Handler) GetTask(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	task, err := store.GetTask(ctx, id)
-	if err != nil {
-		http.Error(w, "task not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get task", err) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -252,8 +250,7 @@ func (h *Handler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	t, err := store.GetTask(ctx, id)
-	if err != nil {
-		http.Error(w, "task not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get task for update", err) {
 		return
 	}
 
@@ -390,8 +387,7 @@ func (h *Handler) AddComment(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	t, err := store.GetTask(ctx, id)
-	if err != nil {
-		http.Error(w, "task not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get task for comment", err) {
 		return
 	}
 
@@ -429,8 +425,7 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	t, err := store.GetTask(ctx, taskID)
-	if err != nil {
-		http.Error(w, "task not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get task for comment update", err) {
 		return
 	}
 
@@ -466,8 +461,7 @@ func (h *Handler) DeleteComment(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	t, err := store.GetTask(ctx, taskID)
-	if err != nil {
-		http.Error(w, "task not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get task for comment delete", err) {
 		return
 	}
 

@@ -150,9 +150,7 @@ func (h *Handler) UpdateFolder(w http.ResponseWriter, r *http.Request) {
 
 	// Get existing folder
 	folder, err := store.GetFolder(ctx, path)
-	if err != nil {
-		h.logger.Error("failed to get folder", "path", path, "error", err)
-		http.Error(w, "Folder not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get folder", err) {
 		return
 	}
 

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -15,6 +16,11 @@ import (
 )
 
 const notesCollection = "notes"
+
+// ErrNoteNotFound is returned (wrapped) when no note matches the id or path, so
+// callers can tell "no such note" from an infrastructure failure with
+// errors.Is instead of mapping every error to a 404.
+var ErrNoteNotFound = errors.New("note not found")
 
 // MongoStorage implements Storage interface using MongoDB
 type MongoStorage struct {
@@ -76,7 +82,7 @@ func (s *MongoStorage) GetNote(ctx context.Context, id string) (*models.Note, er
 	var note models.Note
 	err := collection.FindOne(ctx, bson.M{"id": id}).Decode(&note)
 	if err == mongo.ErrNoDocuments {
-		return nil, fmt.Errorf("note not found: %s", id)
+		return nil, fmt.Errorf("%w: %s", ErrNoteNotFound, id)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get note: %w", err)
@@ -92,7 +98,7 @@ func (s *MongoStorage) GetNoteByPath(ctx context.Context, path string) (*models.
 	var note models.Note
 	err := collection.FindOne(ctx, bson.M{"path": path}).Decode(&note)
 	if err == mongo.ErrNoDocuments {
-		return nil, fmt.Errorf("note not found: %s", path)
+		return nil, fmt.Errorf("%w: %s", ErrNoteNotFound, path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get note by path: %w", err)
@@ -366,8 +372,9 @@ func (s *MongoStorage) UpdateBacklinks(ctx context.Context, noteID string, outgo
 	// Get current note to find previous outgoing links
 	currentNote, err := s.GetNote(ctx, noteID)
 	if err != nil {
-		// If note doesn't exist yet (during creation), skip getting previous links
-		if err.Error() != fmt.Sprintf("note not found: %s", noteID) {
+		// If note doesn't exist yet (during creation), skip getting previous
+		// links; any other error is real and must surface.
+		if !errors.Is(err, ErrNoteNotFound) {
 			return err
 		}
 	}

@@ -121,9 +121,12 @@ func (s *MongoStorage) GetProject(ctx context.Context, id string) (*models.Proje
 	var p models.Project
 	err := s.db.Collection(projectsCollection).FindOne(ctx, bson.M{"id": id}).Decode(&p)
 	if err == mongo.ErrNoDocuments {
-		return nil, fmt.Errorf("project not found")
+		return nil, fmt.Errorf("%w: %s", ErrProjectNotFound, id)
 	}
-	return &p, err
+	if err != nil {
+		return nil, fmt.Errorf("failed to get project: %w", err)
+	}
+	return &p, nil
 }
 
 func (s *MongoStorage) CreateProject(ctx context.Context, p *models.Project) error {
@@ -212,9 +215,12 @@ func (s *MongoStorage) GetTask(ctx context.Context, id string) (*models.Task, er
 	var t models.Task
 	err := s.db.Collection(tasksCollection).FindOne(ctx, bson.M{"id": id}).Decode(&t)
 	if err == mongo.ErrNoDocuments {
-		return nil, fmt.Errorf("task not found")
+		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, id)
 	}
-	return &t, err
+	if err != nil {
+		return nil, fmt.Errorf("failed to get task: %w", err)
+	}
+	return &t, nil
 }
 
 func (s *MongoStorage) CreateTask(ctx context.Context, t *models.Task) error {

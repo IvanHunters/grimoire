@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -57,6 +58,10 @@ func (s *MongoStorage) CreateFolder(ctx context.Context, folder *models.Folder) 
 // ErrSystemFolder is returned when an operation is rejected because the folder
 // is marked as system-managed (e.g. the Skills/ mirror of ~/.claude/skills/).
 var ErrSystemFolder = fmt.Errorf("folder is system-managed and cannot be modified")
+
+// ErrFolderNotFound is returned (wrapped) when no folder matches the path, so
+// callers can tell "no such folder" from an infrastructure failure.
+var ErrFolderNotFound = errors.New("folder not found")
 
 // DeleteFolder deletes a folder and all its notes
 func (s *MongoStorage) DeleteFolder(ctx context.Context, path string) error {
@@ -269,7 +274,7 @@ func (s *MongoStorage) GetFolder(ctx context.Context, path string) (*models.Fold
 	var folder models.Folder
 	err := collection.FindOne(ctx, bson.M{"path": path}).Decode(&folder)
 	if err == mongo.ErrNoDocuments {
-		return nil, fmt.Errorf("folder not found: %s", path)
+		return nil, fmt.Errorf("%w: %s", ErrFolderNotFound, path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get folder: %w", err)

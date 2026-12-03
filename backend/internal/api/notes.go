@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -50,9 +51,7 @@ func (h *Handler) GetNote(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	note, err := store.GetNote(ctx, id)
-	if err != nil {
-		h.logger.Error("failed to get note", "id", id, "error", err)
-		http.Error(w, "Note not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get note", err) {
 		return
 	}
 
@@ -169,9 +168,7 @@ func (h *Handler) UpdateNote(w http.ResponseWriter, r *http.Request) {
 
 	// Get existing note
 	note, err := store.GetNote(ctx, id)
-	if err != nil {
-		h.logger.Error("failed to get note", "id", id, "error", err)
-		http.Error(w, "Note not found", http.StatusNotFound)
+	if h.writeStoreError(w, "get note for update", err) {
 		return
 	}
 
@@ -255,6 +252,12 @@ func (h *Handler) DeleteNote(w http.ResponseWriter, r *http.Request) {
 	store := storage.NewMongoStorage(h.db)
 
 	existing, err := store.GetNote(ctx, id)
+	if err != nil && !errors.Is(err, storage.ErrNoteNotFound) {
+		// A real lookup failure (timeout, decode error) must not fall through
+		// to an unguarded delete: we cannot confirm this is not a skill note.
+		h.writeStoreError(w, "get note for delete", err)
+		return
+	}
 	if err == nil && skills.IsSkillPath(existing.Path) && existing.Type == models.NoteTypeSkill {
 		http.Error(w, "Use DELETE /api/skills/:name to delete a skill", http.StatusBadRequest)
 		return
