@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -9,6 +10,15 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
+)
+
+// ErrTaskNotFound and ErrProjectNotFound are returned when an operation targets
+// a row that does not exist (for example deleting by an unknown or empty id), so
+// callers can distinguish "no such object" from an infrastructure failure
+// instead of pattern-matching on error text.
+var (
+	ErrTaskNotFound    = errors.New("task not found")
+	ErrProjectNotFound = errors.New("project not found")
 )
 
 const settingsCollection = "settings"
@@ -128,8 +138,14 @@ func (s *MongoStorage) UpdateProject(ctx context.Context, p *models.Project) err
 }
 
 func (s *MongoStorage) DeleteProject(ctx context.Context, id string) error {
-	_, err := s.db.Collection(projectsCollection).DeleteOne(ctx, bson.M{"id": id})
-	return err
+	res, err := s.db.Collection(projectsCollection).DeleteOne(ctx, bson.M{"id": id})
+	if err != nil {
+		return err
+	}
+	if res.DeletedCount == 0 {
+		return fmt.Errorf("%w: %s", ErrProjectNotFound, id)
+	}
+	return nil
 }
 
 // ── Tasks ─────────────────────────────────────────────────────────────────────
@@ -213,8 +229,14 @@ func (s *MongoStorage) UpdateTask(ctx context.Context, t *models.Task) error {
 }
 
 func (s *MongoStorage) DeleteTask(ctx context.Context, id string) error {
-	_, err := s.db.Collection(tasksCollection).DeleteOne(ctx, bson.M{"id": id})
-	return err
+	res, err := s.db.Collection(tasksCollection).DeleteOne(ctx, bson.M{"id": id})
+	if err != nil {
+		return err
+	}
+	if res.DeletedCount == 0 {
+		return fmt.Errorf("%w: %s", ErrTaskNotFound, id)
+	}
+	return nil
 }
 
 func (s *MongoStorage) ListRecurringDueTasks(ctx context.Context) ([]models.Task, error) {

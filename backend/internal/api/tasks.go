@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -118,6 +119,10 @@ func (h *Handler) DeleteProject(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	if err := store.DeleteProject(ctx, id); err != nil {
+		if errors.Is(err, storage.ErrProjectNotFound) {
+			http.Error(w, "project not found", http.StatusNotFound)
+			return
+		}
 		h.logger.Error("delete project", "error", err)
 		http.Error(w, "failed to delete project", http.StatusInternalServerError)
 		return
@@ -353,6 +358,10 @@ func (h *Handler) DeleteTask(w http.ResponseWriter, r *http.Request) {
 
 	store := storage.NewMongoStorage(h.db)
 	if err := store.DeleteTask(ctx, id); err != nil {
+		if errors.Is(err, storage.ErrTaskNotFound) {
+			http.Error(w, "task not found", http.StatusNotFound)
+			return
+		}
 		h.logger.Error("delete task", "error", err)
 		http.Error(w, "failed to delete task", http.StatusInternalServerError)
 		return
