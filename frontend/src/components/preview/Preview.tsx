@@ -5,6 +5,7 @@ import remarkBreaks from 'remark-breaks'
 import rehypePrism from 'rehype-prism-plus'
 import WikilinkRenderer from './WikilinkRenderer'
 import MermaidDiagram from './MermaidDiagram'
+import { safeUrlTransform } from '../../utils/url'
 
 // Helper to generate heading ID from text (same as GFM)
 function generateHeadingId(text: string): string {
@@ -57,10 +58,10 @@ const Preview = forwardRef<HTMLDivElement, PreviewProps>(({ className = '', cont
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkBreaks]}
           rehypePlugins={[[rehypePrism, { ignoreMissing: true, showLineNumbers: true }]]}
-          urlTransform={(url) => {
-            // Preserve wikilink: protocol (ReactMarkdown removes it by default)
-            return url
-          }}
+          // Preserve the custom #wikilink: scheme and in-page anchors while
+          // keeping react-markdown's protection against javascript:/data: URLs
+          // (an identity urlTransform here would re-enable them).
+          urlTransform={safeUrlTransform}
           components={{
             // Custom heading renderers with ID generation
             h1: ({ node, children, ...props }) => {
