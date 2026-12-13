@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback, useState } from 'react'
 import type { WSMessage, ConnectionStatus } from '../types/claude'
 import type { RealtimeEvent } from '../types/events'
+import { shouldReconnectAfterClose } from './reconnect'
 
 interface UseWebSocketOptions {
   url: string
@@ -109,8 +110,10 @@ export function useWebSocket({
           onClose(event)
         }
 
-        // Attempt to reconnect if enabled
-        if (shouldReconnectRef.current && !event.wasClean) {
+        // Attempt to reconnect if enabled. A clean close is NOT a reason to
+        // stay down — the backend closes cleanly when it rotates/restarts the
+        // worker; an intentional client disconnect clears the flag instead.
+        if (shouldReconnectAfterClose(shouldReconnectRef.current, event)) {
           console.log(`Reconnecting in ${reconnectInterval}ms...`)
           reconnectTimeoutRef.current = window.setTimeout(() => {
             connect()
