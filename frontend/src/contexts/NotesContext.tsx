@@ -69,10 +69,13 @@ export function NotesProvider({ children }: { children: ReactNode }) {
       const data = await notesAPI.listNotes()
       setNotes(data)
     } catch (err) {
+      // Surface the failure; do NOT substitute fabricated notes. Showing mock
+      // data made a backend outage look like real content, and editing a mock
+      // fired PUT /api/notes/<fake-id> against a row that does not exist. Leave
+      // whatever was loaded before untouched so a transient re-fetch error does
+      // not wipe the list.
       setError('Failed to fetch notes')
       console.error('Error fetching notes:', err)
-      // Use mock data for development
-      setNotes(getMockNotes())
     } finally {
       setLoading(false)
     }
@@ -83,9 +86,9 @@ export function NotesProvider({ children }: { children: ReactNode }) {
       const data = await foldersAPI.getFolders()
       setFolderTree(data)
     } catch (err) {
+      // Same reasoning as fetchNotes: never replace the tree with mock folders.
+      setError('Failed to fetch folders')
       console.error('Error fetching folders:', err)
-      // Use mock data for development
-      setFolderTree(getMockFolders())
     }
   }
 
@@ -250,208 +253,3 @@ export function useNotes() {
   return context
 }
 
-// Mock data for development (until backend is ready)
-function getMockNotes(): Note[] {
-  return [
-    {
-      id: '1',
-      title: 'Getting Started',
-      path: 'projects/getting-started.md',
-      folder: 'projects',
-      content: `---
-id: 1
-title: Getting Started
-type: project
-project_path:
-created_at: 2024-01-15T10:00:00Z
-updated_at: 2024-01-15T10:00:00Z
----
-
-# Getting Started
-
-Welcome to Markdown Editor!
-
-## Features
-
-- **Rich Editing**: CodeMirror 6 with syntax highlighting
-- **Live Preview**: Real-time markdown rendering
-- **AI Assistant**: Claude integration
-- **Graph View**: Visualize note connections
-
-## Quick Start
-
-1. Create a new note
-2. Start writing in markdown
-3. Use wikilinks to connect notes: [[TODO List]] or [[Personal Notes|my notes]]
-4. Ask Claude for help
-
-Check out the [[Wikilinks Guide]] for more examples!
-
-## Example Code
-
-\`\`\`go
-func main() {
-    fmt.Println("Hello, Markdown!")
-}
-\`\`\`
-
-## Table Example
-
-| Feature | Status |
-|---------|--------|
-| Editor  | ✅     |
-| Preview | ✅     |
-| Claude  | 🚧     |
-`,
-      createdAt: '2024-01-15T10:00:00Z',
-      updatedAt: '2024-01-15T10:00:00Z',
-    },
-    {
-      id: '2',
-      title: 'TODO List',
-      path: 'projects/todo.md',
-      folder: 'projects',
-      content: `---
-id: 2
-title: TODO List
-type: project
-project_path:
-created_at: 2024-01-15T11:00:00Z
-updated_at: 2024-01-15T11:00:00Z
----
-
-# TODO List
-
-## Frontend
-- [x] Setup Vite + React + TypeScript
-- [x] Install dependencies
-- [x] Create layout components
-- [ ] Implement Editor (CodeMirror)
-- [ ] Implement Preview
-- [ ] Implement Claude Chat
-- [ ] Implement Graph View
-
-## Backend
-- [ ] Setup Go server
-- [ ] MongoDB integration
-- [ ] API endpoints
-- [ ] Claude MCP server
-- [ ] WebSocket for chat
-
-## Testing
-- [ ] Unit tests
-- [ ] Integration tests
-- [ ] E2E tests
-`,
-      createdAt: '2024-01-15T11:00:00Z',
-      updatedAt: '2024-01-15T11:00:00Z',
-    },
-    {
-      id: '3',
-      title: 'Personal Notes',
-      path: 'personal/notes.md',
-      folder: 'personal',
-      content: `---
-id: 3
-title: Personal Notes
-type: regular
-created_at: 2024-01-15T12:00:00Z
-updated_at: 2024-01-15T12:00:00Z
----
-
-# Personal Notes
-
-Random thoughts and ideas.
-
-See also: [[TODO List]] for project tasks.
-`,
-      createdAt: '2024-01-15T12:00:00Z',
-      updatedAt: '2024-01-15T12:00:00Z',
-    },
-    {
-      id: '4',
-      title: 'Wikilinks Guide',
-      path: 'projects/wikilinks-guide.md',
-      folder: 'projects',
-      content: `---
-id: 4
-title: Wikilinks Guide
-type: project
-created_at: 2024-01-16T10:00:00Z
-updated_at: 2024-01-16T10:00:00Z
----
-
-# Wikilinks Guide
-
-Wikilinks allow you to create connections between notes using \`[[double brackets]]\` syntax.
-
-## Basic Syntax
-
-**Simple link:**
-\`[[Getting Started]]\` → [[Getting Started]]
-
-**Link with alias:**
-\`[[TODO List|My TODO]]\` → [[TODO List|My TODO]]
-
-**Path-based link:**
-\`[[personal/notes]]\` → [[personal/notes]]
-
-## Features
-
-When you hover over a wikilink, you'll see a popup preview of the linked note.
-
-Click on a wikilink to navigate to that note instantly.
-
-## Example Connections
-
-This guide connects to:
-- [[Getting Started]] - Introduction and quick start
-- [[TODO List]] - Project tasks and roadmap
-- [[Personal Notes|My personal notes]] - Random thoughts
-
-## Broken Links
-
-Links to non-existent notes appear differently:
-[[Non-existent Note]] (this note doesn't exist)
-
-## Use Cases
-
-1. **Knowledge Management**: Create a web of interconnected notes
-2. **Project Documentation**: Link related project notes
-3. **Daily Notes**: Reference previous entries
-4. **Research**: Build connections between sources
-
-## See Also
-
-- [[Getting Started]] - Main introduction
-- [[TODO List]] - What's next
-`,
-      createdAt: '2024-01-16T10:00:00Z',
-      updatedAt: '2024-01-16T10:00:00Z',
-    },
-  ]
-}
-
-function getMockFolders(): FolderNode {
-  return {
-    name: '',
-    path: '',
-    children: [
-      {
-        name: 'projects',
-        path: 'projects',
-        isCollapsed: false,
-      },
-      {
-        name: 'personal',
-        path: 'personal',
-        isCollapsed: true,
-      },
-      {
-        name: 'archive',
-        path: 'archive',
-        isCollapsed: true,
-      },
-    ],
-  }
-}
