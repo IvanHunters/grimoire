@@ -354,7 +354,7 @@ func (m *SessionManager) RehydrateFromDaemon(logger *slog.Logger) {
 			alreadyPresent = true
 		} else {
 			for _, existing := range m.sessions {
-				if existing.DaemonShort != "" && existing.DaemonShort == j.Short {
+				if short := existing.GetDaemonShort(); short != "" && short == j.Short {
 					alreadyPresent = true
 					break
 				}
@@ -607,7 +607,7 @@ func GetSessionManager(logger *slog.Logger, storage SessionStorage, mongoURI str
 func (m *SessionManager) lookupLiveAttach(grimoireID, daemonSessionUUID string) *ClaudeSession {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if s, ok := m.sessions[grimoireID]; ok && s.PTY != nil && s.DaemonUUID == daemonSessionUUID {
+	if s, ok := m.sessions[grimoireID]; ok && s.HasLivePTY() && s.DaemonUUID == daemonSessionUUID {
 		return s
 	}
 	return nil
@@ -639,7 +639,7 @@ func (m *SessionManager) GetOrAttach(grimoireID string, daemonSessionUUID string
 	}
 
 	m.mu.Lock()
-	if existing, raced := m.sessions[grimoireID]; raced && existing.PTY != nil && existing.DaemonUUID == daemonSessionUUID {
+	if existing, raced := m.sessions[grimoireID]; raced && existing.HasLivePTY() && existing.DaemonUUID == daemonSessionUUID {
 		m.mu.Unlock()
 		// Race-loser path: both attaches target the same daemon worker
 		// (same UUID), they only differ in AttachConn. shutdownSession
@@ -687,7 +687,7 @@ func (m *SessionManager) GetOrResume(grimoireID string, resumeFromUUID string, w
 	// gives the caller a dead session whose writes fail silently.
 	m.mu.RLock()
 	if session, ok := m.sessions[grimoireID]; ok {
-		alive := session.PTY != nil
+		alive := session.HasLivePTY()
 		m.mu.RUnlock()
 		if alive {
 			// Self-heal: earlier code paths stuffed the structured
@@ -765,7 +765,7 @@ func (m *SessionManager) GetOrResume(grimoireID string, resumeFromUUID string, w
 	// spawned session. The raced-create branch (another GetOr* call
 	// raced us and won) checks for an entry with a live PTY — if
 	// theirs is also a stub, we still prefer the fresh one.
-	if existing, raced := m.sessions[grimoireID]; raced && existing.PTY != nil {
+	if existing, raced := m.sessions[grimoireID]; raced && existing.HasLivePTY() {
 		m.mu.Unlock()
 		go shutdownSession(newSession, m.logger)
 		return existing, nil
@@ -871,7 +871,7 @@ func (m *SessionManager) GetOrCreate(sessionID string, dangerousMode bool, worki
 							short = strings.TrimPrefix(short, "grimoire-fork-")
 							if canonical := resolveJSONLByShort(j.Cwd, short, m.logger); canonical != "" {
 								m.mu.RLock()
-								if existing, ok := m.sessions[canonical]; ok && existing.PTY != nil {
+								if existing, ok := m.sessions[canonical]; ok && existing.HasLivePTY() {
 									m.mu.RUnlock()
 									m.logger.Info("smart-attach: redirecting worker UUID to canonical grimoire id",
 										slog.String("requested_id", sessionID),
@@ -1076,8 +1076,9 @@ func (m *SessionManager) GetOrCreate(sessionID string, dangerousMode bool, worki
 		// certain. Everything downstream (kill, liveness, the spawn
 		// guard) then matches on ids instead of reading the worker's
 		// display name, which claude owns and may reuse.
-		if newSession.DaemonUUID != "" || newSession.DaemonShort != "" {
-			if err := m.storage.LinkWorkerToSession(ctx, newSession.ID, newSession.DaemonUUID, newSession.DaemonShort); err != nil {
+		short := newSession.GetDaemonShort()
+		if newSession.DaemonUUID != "" || short != "" {
+			if err := m.storage.LinkWorkerToSession(ctx, newSession.ID, newSession.DaemonUUID, short); err != nil {
 				m.logger.Warn("record worker link (non-fatal)",
 					slog.String("session_id", newSession.ID), slog.Any("error", err))
 			}
@@ -1136,13 +1137,13 @@ func (m *SessionManager) ShutdownWorker(sessionID string) error {
 			slog.String("session_id", sessionID))
 	}
 
-	// Clear live-process fields, but keep DaemonUUID + WorkingDir +
-	// Name + ID so the entry is recognizable on the next restart.
-	m.mu.Lock()
-	session.PTY = nil
-	session.DaemonShort = ""
-	// DaemonClient may still be needed for status checks, leave intact.
-	m.mu.Unlock()
+	// Clear live-process fields (PTY + DaemonShort) under the SESSION's own
+	// lock via ClearPTY, the same lock every reader uses (WriteInput,
+	// GetSessionStatus, the snapshot pass, ...). The previous version nil-ed
+	// them under the manager's m.mu, which raced those s.mu readers. Keep
+	// DaemonUUID + WorkingDir + Name + ID so the entry is recognizable on the
+	// next restart; DaemonClient stays intact for status checks.
+	session.ClearPTY()
 
 	return nil
 }
@@ -1372,14 +1373,16 @@ func (m *SessionManager) ListActiveSessions() []*models.ClaudeSession {
 		if session.DaemonUUID != "" {
 			known[session.DaemonUUID] = true
 		}
-		if session.DaemonShort != "" {
-			knownShort[session.DaemonShort] = true
-		}
 		// Read session fields under session-local lock — not m.mu —
 		// because handler-side mutations (MarkUserInput, SetName,
 		// MarkContextPromptSent) acquire only s.mu. Holding m.mu does
-		// NOT protect session fields.
+		// NOT protect session fields. DaemonShort in particular is
+		// cleared by ClearPTY under s.mu, so knownShort must be read here
+		// too, not above the lock.
 		session.mu.Lock()
+		if session.DaemonShort != "" {
+			knownShort[session.DaemonShort] = true
+		}
 		snaps = append(snaps, sessSnap{
 			id:              session.ID,
 			name:            session.Name,
@@ -1666,6 +1669,9 @@ func (m *SessionManager) GetSessionStatus(sessionID string) (SessionStatus, erro
 	// re-derive the canonical name from the daemon UUID alone, which can
 	// differ from the grimoireID after resume/fork).
 	name := session.GetName()
+	// Snapshot DaemonShort under s.mu once — ShutdownWorker/ClearPTY clear it
+	// concurrently, so reading the field directly here raced the teardown.
+	daemonShort := session.GetDaemonShort()
 
 	// Daemon-backed: ask the daemon for the live record. Cached briefly
 	// to coalesce sidebar-polling bursts across N sessions.
@@ -1675,7 +1681,7 @@ func (m *SessionManager) GetSessionStatus(sessionID string) (SessionStatus, erro
 			SessionID:    sessionID,
 			Name:         name,
 			DaemonBacked: true,
-			DaemonShort:  session.DaemonShort,
+			DaemonShort:  daemonShort,
 			DaemonUUID:   session.DaemonUUID,
 			Tempo:        "unknown",
 			State:        "unknown",
@@ -1683,7 +1689,7 @@ func (m *SessionManager) GetSessionStatus(sessionID string) (SessionStatus, erro
 		}, nil
 	}
 	for _, j := range jobs {
-		if j.Short == session.DaemonShort {
+		if j.Short == daemonShort {
 			return SessionStatus{
 				SessionID:    sessionID,
 				Name:         name,
@@ -1702,7 +1708,7 @@ func (m *SessionManager) GetSessionStatus(sessionID string) (SessionStatus, erro
 		SessionID:    sessionID,
 		Name:         name,
 		DaemonBacked: true,
-		DaemonShort:  session.DaemonShort,
+		DaemonShort:  daemonShort,
 		DaemonUUID:   session.DaemonUUID,
 		Tempo:        "unknown",
 		State:        "unknown",

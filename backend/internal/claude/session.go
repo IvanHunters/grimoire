@@ -214,6 +214,34 @@ func (s *ClaudeSession) ClearPTY() {
 	s.mu.Unlock()
 }
 
+// HasLivePTY reports whether the session still has a live PTY (an attached
+// worker). Read under s.mu so it is safe against ClearPTY / ShutdownWorker,
+// which nil the field concurrently. A false result means the manager entry is
+// a stub awaiting respawn.
+func (s *ClaudeSession) HasLivePTY() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.PTY != nil
+}
+
+// GetPTY returns the current PTY (or nil) under s.mu, for callers that need to
+// Close it on shutdown. The caller MUST NOT hold s.mu while doing PTY I/O, so
+// it takes a snapshot and releases the lock before returning.
+func (s *ClaudeSession) GetPTY() io.ReadWriteCloser {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.PTY
+}
+
+// GetDaemonShort returns the daemon short id under s.mu. The field is cleared
+// by ClearPTY / ShutdownWorker, so every reader must synchronise with those
+// writes through this accessor rather than touching the field directly.
+func (s *ClaudeSession) GetDaemonShort() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.DaemonShort
+}
+
 // SetName updates the display name under mu. Safe to call concurrently
 // with ListActiveSessions / GetName.
 func (s *ClaudeSession) SetName(name string) {
@@ -433,4 +461,3 @@ func (s *ClaudeSession) SignalReaderDone() {
 		close(s.readerDone)
 	})
 }
-

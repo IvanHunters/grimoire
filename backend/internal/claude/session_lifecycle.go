@@ -34,10 +34,23 @@ func startPTYReader(session *ClaudeSession, logger *slog.Logger) {
 		// was still mid-read, producing a nil-deref panic.
 		session.SignalReaderDone()
 	}()
+	// Snapshot the PTY once under s.mu (GetPTY). For a given session object
+	// the field is only ever cleared (non-nil -> nil by ClearPTY), never
+	// swapped to a different live conn — re-attach builds a fresh
+	// ClaudeSession with its own reader. Capturing it once means a concurrent
+	// ClearPTY (including ShutdownWorker's 2s-timeout escape hatch) can neither
+	// turn this loop into a nil dereference nor make it re-read the field
+	// unlocked: our captured conn's Read simply returns an error and the loop
+	// exits.
+	pty := session.GetPTY()
+	if pty == nil {
+		logger.Info("PTY reader: session has no PTY to read", slog.String("session_id", session.ID))
+		return
+	}
 	buf := make([]byte, 4096)
 
 	for {
-		n, err := session.PTY.Read(buf)
+		n, err := pty.Read(buf)
 		if err != nil {
 			msg := err.Error()
 			// All three are expected on a clean session close:
@@ -101,9 +114,9 @@ func detachSession(session *ClaudeSession, logger *slog.Logger) error {
 // backend restart doesn't take user's live conversations with it).
 func shutdownDaemonSession(session *ClaudeSession, logger *slog.Logger, killWorker bool) error {
 	// 1. Close our local attach (detach from the daemon-hosted PTY).
-	// Snapshot PTY first — the reader's defer can ClearPTY() at any
-	// moment after we observe it non-nil.
-	if pty := session.PTY; pty != nil {
+	// Snapshot PTY under s.mu first — the reader's defer can ClearPTY() at
+	// any moment, so reading the field directly would race that write.
+	if pty := session.GetPTY(); pty != nil {
 		if err := pty.Close(); err != nil {
 			logger.Debug("attach close error (often expected at shutdown)",
 				slog.String("session_id", session.ID),
@@ -117,11 +130,12 @@ func shutdownDaemonSession(session *ClaudeSession, logger *slog.Logger, killWork
 	// entries when explicitly closing. On graceful shutdown we SKIP this:
 	// the daemon worker stays alive across grimoire restarts, which is
 	// the whole point of the daemon backend.
-	if killWorker && session.DaemonClient != nil && session.DaemonShort != "" {
-		if err := session.DaemonClient.Remove(session.DaemonShort); err != nil {
+	short := session.GetDaemonShort()
+	if killWorker && session.DaemonClient != nil && short != "" {
+		if err := session.DaemonClient.Remove(short); err != nil {
 			logger.Error("daemon remove failed",
 				slog.String("session_id", session.ID),
-				slog.String("daemon_short", session.DaemonShort),
+				slog.String("daemon_short", short),
 				slog.Any("error", err),
 			)
 			// Non-fatal: even if the daemon doesn't ack the kill, we've

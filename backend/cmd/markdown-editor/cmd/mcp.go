@@ -2430,7 +2430,7 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 				// Fill in disp so the reply is consistent with the
 				// pre-manager dispatch shape.
 				disp.SessionID = sess.ID
-				disp.Short = sess.DaemonShort
+				disp.Short = sess.GetDaemonShort()
 				disp.Via = "manager"
 			} else {
 				// Fallback: bare daemon.Dispatch (no sessionManager
