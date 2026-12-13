@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { X, FileText, Search } from 'lucide-react'
 import { notesAPI } from '../../api/notes'
+import { highlightMatch } from '../../utils/highlight'
 import type { Note } from '../../types/note'
 
 interface SearchModalProps {
@@ -40,8 +41,10 @@ export default function SearchModal({ visible, onClose, onNoteSelect }: SearchMo
         const notes = await notesAPI.searchNotes(query)
 
         const searchResults = notes.map((note: Note) => {
-          const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi')
-          const highlightedTitle = note.title.replace(regex, '<mark>$1</mark>')
+          // highlightMatch HTML-escapes the note text and only ever inserts
+          // <mark> tags, so the dangerouslySetInnerHTML below cannot execute
+          // markup embedded in a note (stored XSS guard).
+          const highlightedTitle = highlightMatch(note.title, query)
 
           const content = note.content.toLowerCase()
           const index = content.indexOf(query.toLowerCase())
@@ -50,13 +53,12 @@ export default function SearchModal({ visible, onClose, onNoteSelect }: SearchMo
           if (index !== -1) {
             const start = Math.max(0, index - 50)
             const end = Math.min(note.content.length, index + query.length + 50)
-            snippet = note.content.slice(start, end)
-            if (start > 0) snippet = '...' + snippet
-            if (end < note.content.length) snippet = snippet + '...'
-            snippet = snippet.replace(regex, '<mark>$1</mark>')
+            const prefix = start > 0 ? '...' : ''
+            const suffix = end < note.content.length ? '...' : ''
+            snippet = prefix + highlightMatch(note.content.slice(start, end), query) + suffix
           } else {
-            snippet = note.content.slice(0, 100)
-            if (note.content.length > 100) snippet += '...'
+            const suffix = note.content.length > 100 ? '...' : ''
+            snippet = highlightMatch(note.content.slice(0, 100), query) + suffix
           }
 
           return { id: note.id, title: highlightedTitle, path: note.path, snippet }
