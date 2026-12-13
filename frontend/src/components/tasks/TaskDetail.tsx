@@ -63,9 +63,10 @@ interface ScheduleSectionProps {
   setRunningNow: (v: boolean) => void
 }
 
-function ScheduleSection({ task, update, runningNow, setRunningNow }: ScheduleSectionProps) {
+export function ScheduleSection({ task, update, runningNow, setRunningNow }: ScheduleSectionProps) {
   const rec = task.recurring
   const enabled = rec?.enabled ?? false
+  const [actionError, setActionError] = useState<string | null>(null)
 
   // mode: 'interval' | 'cron'
   const [mode, setMode] = useState<'interval' | 'cron'>(rec?.cronExpr ? 'cron' : 'interval')
@@ -106,14 +107,31 @@ function ScheduleSection({ task, update, runningNow, setRunningNow }: ScheduleSe
   }
 
   const handleRunNow = async () => {
+    setActionError(null)
     setRunningNow(true)
-    try { await tasksAPI.runNow(task.id) } catch {}
-    setTimeout(() => setRunningNow(false), 2000)
+    try {
+      await tasksAPI.runNow(task.id)
+      // Keep the running affordance briefly; the backend run is asynchronous.
+      setTimeout(() => setRunningNow(false), 2000)
+    } catch (err) {
+      // Previously this was `catch {}` plus an unconditional 2s spinner clear,
+      // so a failed start showed a spinner and then nothing. Surface it.
+      console.error('run now failed:', err)
+      setRunningNow(false)
+      setActionError('Failed to start run')
+    }
   }
 
   const handleCancel = async () => {
-    try { await tasksAPI.cancel(task.id) } catch {}
-    setRunningNow(false)
+    setActionError(null)
+    try {
+      await tasksAPI.cancel(task.id)
+    } catch (err) {
+      console.error('cancel failed:', err)
+      setActionError('Failed to cancel run')
+    } finally {
+      setRunningNow(false)
+    }
   }
 
   const toggleDay = (d: number) => {
@@ -162,6 +180,15 @@ function ScheduleSection({ task, update, runningNow, setRunningNow }: ScheduleSe
               <Play className="w-2.5 h-2.5" />
               Run now
             </button>
+          )}
+          {actionError && (
+            <span
+              data-testid="task-action-error"
+              className="text-[10px] font-mono"
+              style={{ color: 'rgba(239,68,68,0.8)' }}
+            >
+              {actionError}
+            </span>
           )}
           <button onClick={toggleEnabled}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-mono font-medium transition-all"
