@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { escapeReplacement } from '../../utils/searchReplace'
 
 interface SearchPanelProps {
   visible: boolean
@@ -276,8 +277,12 @@ function SearchPanel({ visible, onClose, textareaRef, onUpdateHighlights, onSync
       const flags = caseSensitive ? 'gm' : 'gim'
       const regexPattern = new RegExp(pattern, flags)
 
-      // Perform replacement
-      textarea.value = textarea.value.replace(regexPattern, replaceText)
+      // In literal (non-regex) mode the replacement must be inserted verbatim.
+      // String.replace treats $& / $1 / $$ specially, which silently corrupts
+      // a replacement containing '$' (e.g. "price $5"). Escape it unless the
+      // user is in regex mode, where $N backreferences are intentional.
+      const replacement = regex ? replaceText : escapeReplacement(replaceText)
+      textarea.value = textarea.value.replace(regexPattern, replacement)
 
       // Trigger input event to update editor state
       const event = new Event('input', { bubbles: true })
