@@ -99,12 +99,36 @@ func NewestJSONLInCwd(cwd string) (string, int) {
 }
 
 // SanitizeCwd encodes an absolute path the same way claude does for its
-// projects/ subdirectory names: every '/' becomes '-', so
-// "/private/tmp/foo" becomes "-private-tmp-foo". Use this to find the
-// project-dir for a given cwd.
+// projects/ subdirectory names: EVERY non-alphanumeric character becomes a
+// single '-' (no collapsing of runs), so "/private/tmp/foo" becomes
+// "-private-tmp-foo" and "/Users/me/.config/x" becomes "-Users-me--config-x"
+// (the "/." yields "--"). Use this to find the project-dir for a given cwd.
+//
+// The rule is documented at code.claude.com/docs/en/sessions ("Where
+// transcripts are stored": the project dir is the working directory with
+// non-alphanumeric characters replaced by '-"). The earlier implementation
+// replaced only '/', which diverged from claude for any path containing a
+// dot, underscore or space — notably every grimoire session, whose cwd lives
+// under "~/.markdown-editor/". That sent fork discovery and transcript
+// imports to a directory claude never writes to, so forks were never found.
+//
+// Limitation: claude truncates names longer than 200 chars and appends a hash
+// of the full path (algorithm undocumented), so this does NOT match claude for
+// cwds that encode past 200 chars. Real grimoire/project paths are far shorter,
+// so this is not hit in practice. Iteration is by rune so a single BMP
+// non-ASCII char maps to one '-'.
 func SanitizeCwd(cwd string) string {
 	cwd = filepath.Clean(cwd)
-	return strings.ReplaceAll(cwd, "/", "-")
+	var b strings.Builder
+	b.Grow(len(cwd))
+	for _, r := range cwd {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
 }
 
 // ScanAll walks the entire projects directory and returns one Session per

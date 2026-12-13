@@ -33,6 +33,16 @@ func TestSanitizeCwd(t *testing.T) {
 		"/tmp/claude-abc":    "-tmp-claude-abc",
 		"/":                  "-",
 		"relative/path":      "relative-path",
+		// claude encodes EVERY non-alphanumeric char as a single '-', not
+		// just '/'. A dot in the path therefore becomes a dash too, so a
+		// "/." sequence yields "--" (no collapsing). Verified on disk:
+		// claude writes ~/.claude/projects/-Users-ivanohotnikov--markdown-editor-...
+		// for a cwd under ~/.markdown-editor. The old '/'-only rule missed
+		// this and sent fork discovery / imports to a dir claude never uses.
+		"/Users/ivanohotnikov/.markdown-editor/sessions/default": "-Users-ivanohotnikov--markdown-editor-sessions-default",
+		"/x/.claude-worktrees/y":                                 "-x--claude-worktrees-y",
+		// Underscore and other punctuation are non-alphanumeric too.
+		"/a/b_c/d": "-a-b-c-d",
 	}
 	for input, want := range cases {
 		got := SanitizeCwd(input)
