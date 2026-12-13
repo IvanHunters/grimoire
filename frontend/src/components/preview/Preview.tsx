@@ -6,6 +6,7 @@ import rehypePrism from 'rehype-prism-plus'
 import WikilinkRenderer from './WikilinkRenderer'
 import MermaidDiagram from './MermaidDiagram'
 import { safeUrlTransform } from '../../utils/url'
+import { reactNodeToText } from '../../utils/reactText'
 
 // Helper to generate heading ID from text (same as GFM)
 function generateHeadingId(text: string): string {
@@ -65,32 +66,32 @@ const Preview = forwardRef<HTMLDivElement, PreviewProps>(({ className = '', cont
           components={{
             // Custom heading renderers with ID generation
             h1: ({ node, children, ...props }) => {
-              const text = children?.toString() || ''
+              const text = reactNodeToText(children)
               const id = generateHeadingId(text)
               return <h1 id={id} {...props}>{children}</h1>
             },
             h2: ({ node, children, ...props }) => {
-              const text = children?.toString() || ''
+              const text = reactNodeToText(children)
               const id = generateHeadingId(text)
               return <h2 id={id} {...props}>{children}</h2>
             },
             h3: ({ node, children, ...props }) => {
-              const text = children?.toString() || ''
+              const text = reactNodeToText(children)
               const id = generateHeadingId(text)
               return <h3 id={id} {...props}>{children}</h3>
             },
             h4: ({ node, children, ...props }) => {
-              const text = children?.toString() || ''
+              const text = reactNodeToText(children)
               const id = generateHeadingId(text)
               return <h4 id={id} {...props}>{children}</h4>
             },
             h5: ({ node, children, ...props }) => {
-              const text = children?.toString() || ''
+              const text = reactNodeToText(children)
               const id = generateHeadingId(text)
               return <h5 id={id} {...props}>{children}</h5>
             },
             h6: ({ node, children, ...props }) => {
-              const text = children?.toString() || ''
+              const text = reactNodeToText(children)
               const id = generateHeadingId(text)
               return <h6 id={id} {...props}>{children}</h6>
             },
