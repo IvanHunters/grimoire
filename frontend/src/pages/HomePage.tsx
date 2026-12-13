@@ -14,6 +14,7 @@ import TagPicker from '../components/editor/TagPicker'
 import Preview from '../components/preview/Preview'
 import GraphView from '../components/graph/GraphView'
 import ChatPanel from '../components/chat/ChatPanel'
+import { ensureOk } from '../utils/http'
 
 function HomePage() {
   const { noteId } = useParams<{ noteId: string }>()
@@ -209,11 +210,14 @@ function HomePage() {
     if (!currentNote) return
 
     try {
-      await fetch(`/api/notes/${currentNote.id}`, {
+      const res = await fetch(`/api/notes/${currentNote.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ projectPath })
       })
+      // fetch resolves even on 4xx/5xx, so without this a failed save looked
+      // successful. Turn an error status into a throw so the catch runs.
+      ensureOk(res)
 
       // Update local note
       await fetchNotes()
