@@ -13,8 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/ivanohotnikov/markdown-editor/internal/claude"
 	"github.com/ivanohotnikov/markdown-editor/internal/models"
-	"github.com/robfig/cron/v3"
 	"github.com/ivanohotnikov/markdown-editor/internal/storage"
+	"github.com/robfig/cron/v3"
 )
 
 // Storage interface for scheduler operations.
@@ -68,12 +68,26 @@ func (s *Scheduler) tick(ctx context.Context) {
 		return
 	}
 	for _, task := range tasks {
-		if _, running := s.running.Load(task.ID); running {
+		if !s.claim(task.ID) {
 			continue
 		}
-		s.running.Store(task.ID, true)
 		go s.runTask(task)
 	}
+}
+
+// claim atomically marks a task as running. It returns true only for the
+// caller that transitioned it from not-running to running; every concurrent
+// caller for the same id gets false. This is the single guard against starting
+// one task twice (a tick racing RunNow, or a double-clicked RunNow): a
+// Load-then-Store pair here let two callers both pass the "not running" check.
+func (s *Scheduler) claim(taskID string) bool {
+	_, loaded := s.running.LoadOrStore(taskID, true)
+	return !loaded
+}
+
+// release clears the running mark so the task can be claimed again.
+func (s *Scheduler) release(taskID string) {
+	s.running.Delete(taskID)
 }
 
 // RunNow triggers a task immediately, regardless of schedule. Used by the API.
@@ -82,10 +96,9 @@ func (s *Scheduler) RunNow(taskID string) error {
 	if err != nil {
 		return fmt.Errorf("task not found: %w", err)
 	}
-	if _, running := s.running.Load(taskID); running {
+	if !s.claim(taskID) {
 		return fmt.Errorf("task is already running")
 	}
-	s.running.Store(taskID, true)
 	go s.runTask(*task)
 	return nil
 }
@@ -101,7 +114,7 @@ func (s *Scheduler) CancelNow(taskID string) error {
 }
 
 func (s *Scheduler) runTask(task models.Task) {
-	defer s.running.Delete(task.ID)
+	defer s.release(task.ID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	s.cancels.Store(task.ID, cancel)
