@@ -1,4 +1,5 @@
 import apiClient from './client'
+import { sessionPath } from './sessionPaths'
 import type { ClaudeSession } from '../types/claude'
 import type { CompactStats } from '../utils/compactSummary'
 
@@ -132,7 +133,7 @@ export const sessionsAPI = {
   deleteSession: async (sessionId: string, opts: { deleteTranscript?: boolean } = {}): Promise<void> => {
     const params: Record<string, string> = {}
     if (opts.deleteTranscript) params.transcript = 'true'
-    await apiClient.delete(`/sessions/${sessionId}`, { params })
+    await apiClient.delete(sessionPath(sessionId), { params })
   },
 
   // Stop the worker and leave the transcript alone. This is what a
@@ -143,21 +144,21 @@ export const sessionsAPI = {
   // there, one query parameter away, sits the branch that moves the
   // transcript to trash.
   killSession: async (sessionId: string): Promise<void> => {
-    await apiClient.post(`/sessions/${encodeURIComponent(sessionId)}/kill`)
+    await apiClient.post(sessionPath(sessionId, '/kill'))
   },
 
   // Put a session away: worker stops, transcript moves to the archive
   // shelf. It leaves the active list but stays searchable and can be
   // restored.
   archiveSession: async (sessionId: string): Promise<StoredSessionAction> => {
-    const response = await apiClient.post<StoredSessionAction>(`/sessions/${sessionId}/archive`)
+    const response = await apiClient.post<StoredSessionAction>(sessionPath(sessionId, '/archive'))
     return response.data
   },
 
   // Bring an archived or deleted session back into its project dir.
   // The returned cwd is what a subsequent start has to run in.
   restoreSession: async (sessionId: string): Promise<StoredSessionAction> => {
-    const response = await apiClient.post<StoredSessionAction>(`/sessions/${sessionId}/restore`)
+    const response = await apiClient.post<StoredSessionAction>(sessionPath(sessionId, '/restore'))
     return response.data
   },
 
@@ -169,7 +170,7 @@ export const sessionsAPI = {
   },
 
   renameSession: async (sessionId: string, name: string): Promise<void> => {
-    await apiClient.put(`/sessions/${sessionId}/name`, { name })
+    await apiClient.put(sessionPath(sessionId, '/name'), { name })
   },
 
   // Where this session's transcript actually lives. A quick terminal is
@@ -185,7 +186,7 @@ export const sessionsAPI = {
       daemonUuid: string
       hasTranscript: boolean
       hasLiveWorker: boolean
-    }>(`/sessions/${encodeURIComponent(sessionId)}/transcript-ref`)
+    }>(sessionPath(sessionId, '/transcript-ref'))
     return {
       daemonUuid: response.data.daemonUuid || '',
       hasTranscript: Boolean(response.data.hasTranscript),
@@ -196,7 +197,7 @@ export const sessionsAPI = {
   },
 
   getStatus: async (sessionId: string): Promise<SessionStatus> => {
-    const response = await apiClient.get<SessionStatus>(`/sessions/${sessionId}/status`)
+    const response = await apiClient.get<SessionStatus>(sessionPath(sessionId, '/status'))
     return response.data
   },
 
@@ -220,7 +221,7 @@ export const sessionsAPI = {
   // Read the full parsed transcript for read-only viewing. Backend
   // filters out metadata events; we get clean user/assistant messages.
   getTranscript: async (sessionId: string): Promise<Transcript> => {
-    const response = await apiClient.get<Transcript>(`/sessions/${sessionId}/transcript`)
+    const response = await apiClient.get<Transcript>(sessionPath(sessionId, '/transcript'))
     return response.data
   },
 
@@ -250,7 +251,7 @@ export const sessionsAPI = {
     try {
       const body: Record<string, unknown> = { generate_ledger: true }
       if (opts.dropUsage) body.drop_usage = true
-      const r = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/compact`, {
+      const r = await fetch(`/api${sessionPath(sessionId, '/compact')}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

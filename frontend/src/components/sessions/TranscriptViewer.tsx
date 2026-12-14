@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { X, User, Bot, AlertCircle, Wrench, Play, GitFork, FileJson } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import { sessionsAPI, type Transcript, type TranscriptMessage } from '../../api/sessions'
+import { sessionJsonlUrl } from '../../api/sessionPaths'
 
 interface TranscriptViewerProps {
   visible: boolean
@@ -122,7 +123,7 @@ function TranscriptViewer({ visible, onClose, sessionId, scrollToLine, onContinu
     // for cross-origin scenarios, but the API is same-origin via the
     // Vite proxy / production reverse proxy, so a plain anchor works.
     const a = document.createElement('a')
-    a.href = `/api/sessions/${sessionId}/jsonl`
+    a.href = sessionJsonlUrl(sessionId)
     a.download = `${sessionId}.jsonl`
     document.body.appendChild(a)
     a.click()

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { X, RotateCcw, Trash2, MoreVertical, RefreshCw, FileJson, GitFork, Pencil, Archive } from 'lucide-react'
 import { TerminalChat, type TerminalChatHandle } from './TerminalChat'
 import { sessionsAPI, type SessionStatus } from '../../api/sessions'
+import { sessionJsonlUrl } from '../../api/sessionPaths'
 import { useSessionStatus } from '../../hooks/useSessionStatus'
 import { markSessionOpen, markSessionClosed } from '../../utils/openSessions'
 import { runCompact } from '../../utils/runCompact'
@@ -327,7 +328,7 @@ export default function GlobalTerminalPanel({ visible, onClose, onMobileSidebarC
     setKebabOpen(false)
     if (!id) return
     const a = document.createElement('a')
-    a.href = `/api/sessions/${id}/jsonl`
+    a.href = sessionJsonlUrl(id)
     a.download = `${id}.jsonl`
     document.body.appendChild(a)
     a.click()

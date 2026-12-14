@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { Terminal, ChevronDown, ChevronUp, Settings2, Folder, X } from 'lucide-react'
 import ContextMenu, { type ContextMenuItem } from '../common/ContextMenu'
 import { sessionsAPI, type SessionListItem, type StoredSession } from '../../api/sessions'
+import { sessionJsonlUrl } from '../../api/sessionPaths'
 import { sessionFoldersAPI, type SessionFolder, type SessionFolderMember } from '../../api/sessionFolders'
 import { tasksAPI } from '../../api/tasks'
 import type { ClaudeSession } from '../../types/claude'
@@ -641,7 +642,7 @@ export function ClaudeSessionsPanel({
             // Stream the JSONL straight from the backend via
             // Content-Disposition — no JS heap allocation for big files.
             const a = document.createElement('a')
-            a.href = `/api/sessions/${session.id}/jsonl`
+            a.href = sessionJsonlUrl(session.id)
             a.download = `${session.name || session.id}.jsonl`
             document.body.appendChild(a)
             a.click()

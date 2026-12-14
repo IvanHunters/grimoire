@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { X, RotateCcw, RefreshCw, Trash2, MoreVertical, FileJson, GitFork, Pencil, Archive } from 'lucide-react'
 import { TerminalChat, type TerminalChatHandle } from './TerminalChat'
 import { sessionsAPI, type SessionStatus } from '../../api/sessions'
+import { sessionJsonlUrl } from '../../api/sessionPaths'
 import { useNotes } from '../../contexts/NotesContext'
 import { useSessionStatus } from '../../hooks/useSessionStatus'
 import type { TaskContextPayload } from '../../hooks/useTerminalWebSocket'
@@ -225,7 +226,7 @@ function ChatPanel({
     if (!sessionId) return
     setKebabOpen(false)
     const a = document.createElement('a')
-    a.href = `/api/sessions/${sessionId}/jsonl`
+    a.href = sessionJsonlUrl(sessionId)
     a.download = `${sessionId}.jsonl`
     document.body.appendChild(a)
     a.click()
