@@ -37,13 +37,15 @@ const (
 )
 
 // searchTarget is one transcript file to scan plus the metadata a hit
-// from it carries and the modification time used to rank it.
+// from it carries, the modification time used to rank it, and the
+// {mtime,size} fingerprint the content cache validates against.
 type searchTarget struct {
 	path         string
 	sessionID    string
 	sanitizedDir string
 	state        string
 	mtimeNano    int64
+	sizeBytes    int64
 }
 
 // scoredHit pairs a hit with its session's mtime so the result cap can
@@ -82,6 +84,21 @@ func Search(ctx context.Context, query, cwdFilter string, limit int) ([]SearchHi
 	if err != nil {
 		return nil, err
 	}
+
+	// Per-file cap bounds memory on a pathological single file; the real
+	// cap is enforced globally after the merge. 0 = unlimited.
+	perFile := limit
+	scan := func(ctx context.Context, t searchTarget) []SearchHit {
+		hits, _ := searchFile(ctx, t.path, t.sessionID, t.sanitizedDir, lowerQ, t.state, perFile)
+		return hits
+	}
+	return finishSearch(ctx, targets, limit, scan), nilOrCtxErr(ctx)
+}
+
+// finishSearch ranks the targets newest-first, scans them with the worker
+// pool, then applies the recency cap and the stable display order shared
+// by every search path (live scan and content cache alike).
+func finishSearch(ctx context.Context, targets []searchTarget, limit int, scan func(context.Context, searchTarget) []SearchHit) []SearchHit {
 	// Newest session first: an early stop at the cap then keeps the most
 	// recent matches, and the scan reaches what the user most likely wants
 	// before it walks old archives. Path tiebreak keeps it deterministic.
@@ -92,7 +109,7 @@ func Search(ctx context.Context, query, cwdFilter string, limit int) ([]SearchHi
 		return targets[i].path < targets[j].path
 	})
 
-	scored := scanTargets(ctx, targets, lowerQ, limit)
+	scored := scanTargets(ctx, targets, limit, scan)
 
 	// Workers can race a little past the cap, and the store files finish
 	// out of order. Keep the most recent matches when more than `limit`
@@ -120,10 +137,13 @@ func Search(ctx context.Context, query, cwdFilter string, limit int) ([]SearchHi
 		}
 		return hits[i].LineNumber < hits[j].LineNumber
 	})
-	if ctx.Err() != nil {
-		return hits, ctx.Err()
-	}
-	return hits, nil
+	return hits
+}
+
+// nilOrCtxErr returns ctx.Err() so a cancelled or timed-out search still
+// reports why it stopped, while a normal search returns nil.
+func nilOrCtxErr(ctx context.Context) error {
+	return ctx.Err()
 }
 
 // gatherTargets lists every transcript to scan: the live project dirs
@@ -157,9 +177,10 @@ func gatherTargets(root, cwdFilter string) ([]searchTarget, error) {
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl") {
 				continue
 			}
-			var mt int64
+			var mt, sz int64
 			if info, err := f.Info(); err == nil {
 				mt = info.ModTime().UnixNano()
+				sz = info.Size()
 			}
 			targets = append(targets, searchTarget{
 				path:         filepath.Join(subdir, f.Name()),
@@ -167,6 +188,7 @@ func gatherTargets(root, cwdFilter string) ([]searchTarget, error) {
 				sanitizedDir: entry.Name(),
 				state:        SessionStateActive,
 				mtimeNano:    mt,
+				sizeBytes:    sz,
 			})
 		}
 	}
@@ -189,6 +211,7 @@ func gatherTargets(root, cwdFilter string) ([]searchTarget, error) {
 				sanitizedDir: SanitizeCwd(e.Cwd),
 				state:        state,
 				mtimeNano:    e.MovedAt.UnixNano(),
+				sizeBytes:    e.SizeBytes,
 			})
 		}
 	}
@@ -202,7 +225,7 @@ func gatherTargets(root, cwdFilter string) ([]searchTarget, error) {
 // than aborting mid-file, so the surviving hits are the most recent ones.
 // A cancelled ctx aborts every worker hard (mid-file), which is how a
 // client that gives up stops the scan from running to completion.
-func scanTargets(ctx context.Context, targets []searchTarget, lowerQ string, limit int) []scoredHit {
+func scanTargets(ctx context.Context, targets []searchTarget, limit int, scan func(context.Context, searchTarget) []SearchHit) []scoredHit {
 	if len(targets) == 0 {
 		return nil
 	}
@@ -217,10 +240,6 @@ func scanTargets(ctx context.Context, targets []searchTarget, lowerQ string, lim
 	if workers < 1 {
 		workers = 1
 	}
-
-	// Per-file cap bounds memory on a pathological single file; the real
-	// cap is enforced globally after the merge. 0 = unlimited.
-	perFile := limit
 
 	jobs := make(chan searchTarget)
 	var mu sync.Mutex
@@ -240,7 +259,7 @@ func scanTargets(ctx context.Context, targets []searchTarget, lowerQ string, lim
 				if ctx.Err() != nil {
 					return
 				}
-				fileHits, _ := searchFile(ctx, tgt.path, tgt.sessionID, tgt.sanitizedDir, lowerQ, tgt.state, perFile)
+				fileHits := scan(ctx, tgt)
 				if len(fileHits) == 0 {
 					continue
 				}
@@ -286,6 +305,14 @@ func searchFile(ctx context.Context, path, sessionID, sanitizedDir, lowerQ, stat
 	var sessionName string
 	var nameLoaded bool
 
+	// The raw-byte pre-filter is only trustworthy when the query cannot be
+	// JSON-escaped away: a query containing '<' '>' '&' or a control char
+	// is stored in the raw line as < / & / \uXXXX, so its literal
+	// bytes are absent though the decoded text matches. For those queries
+	// skip the pre-filter and match every line's decoded text, else the
+	// hit is silently lost (e.g. searching for "&&" or "2>&1").
+	usePrefilter := prefilterSafe(lowerQ)
+
 	var hits []SearchHit
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
@@ -299,7 +326,7 @@ func searchFile(ctx context.Context, path, sessionID, sanitizedDir, lowerQ, stat
 		// Cheap pre-filter: skip event lines that don't contain the query
 		// at all (case-insensitive). Avoids the cost of JSON parsing on
 		// the 99% of lines that aren't matches.
-		if !containsFold(line, lowerQ) {
+		if usePrefilter && !containsFold(line, lowerQ) {
 			continue
 		}
 		role, snippet, ok := extractMatchedTextLine(line, lowerQ)
@@ -448,6 +475,23 @@ func snippetAround(text string, matchStart, matchLen, window int) string {
 	return strings.TrimSpace(out)
 }
 
+// prefilterSafe reports whether the raw-byte pre-filter can be trusted
+// for this (already lowercased) query. It cannot when the query holds a
+// character whose JSON encoding keeps no literal byte: '<' '>' '&' become
+// < > &, and a control char (< 0x20) becomes \uXXXX or a
+// short escape, so the byte is absent from the raw line though present in
+// the decoded text. '"' and '\\' stay safe: their escapes (\" \\) still
+// contain the literal byte. Non-ASCII is written literally by the writer,
+// so it stays safe too.
+func prefilterSafe(q string) bool {
+	for i := 0; i < len(q); i++ {
+		if c := q[i]; c < 0x20 || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
 // containsFold reports whether b contains needle (case-insensitive).
 // Used as a cheap pre-filter before JSON parsing, so it runs on every
 // line of every transcript: the common path must not allocate. needle is
@@ -474,6 +518,21 @@ func containsFold(b []byte, needle string) bool {
 	return runeFoldContains(b, needle)
 }
 
+// containsFoldString is containsFold for a string haystack (the content
+// cache holds prose as strings). Same contract and same no-alloc intent;
+// it shares the generic ASCII fast path and mirrors the rune fallback.
+func containsFoldString(s, needle string) bool {
+	if needle == "" {
+		return true
+	}
+	if isASCII(needle) {
+		if found, decided := asciiFoldContains(s, needle); decided {
+			return found
+		}
+	}
+	return runeFoldContainsString(s, needle)
+}
+
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= utf8.RuneSelf {
@@ -483,14 +542,14 @@ func isASCII(s string) bool {
 	return true
 }
 
-// asciiFoldContains searches b for needle (lowercase ASCII), folding
-// ASCII letters, without allocating. decided is false as soon as a
-// non-ASCII byte is met: such a byte may be part of a rune that
-// lowercases to an ASCII letter, which only the Unicode path can judge,
-// so the caller must fall back. A match made entirely of ASCII bytes
-// before any non-ASCII byte is still returned exact (found, true). The
-// query is short, so the naive scan is fine.
-func asciiFoldContains(b []byte, needle string) (found, decided bool) {
+// asciiFoldContains searches b (a string or byte slice) for needle
+// (lowercase ASCII), folding ASCII letters, without allocating. decided
+// is false as soon as a non-ASCII byte is met: such a byte may be part of
+// a rune that lowercases to an ASCII letter, which only the Unicode path
+// can judge, so the caller must fall back. A match made entirely of ASCII
+// bytes before any non-ASCII byte is still returned exact (found, true).
+// The query is short, so the naive scan is fine.
+func asciiFoldContains[T ~string | ~[]byte](b T, needle string) (found, decided bool) {
 	n := len(needle)
 	last := len(b) - n
 	c0 := needle[0]
@@ -563,6 +622,45 @@ func matchFoldAt(b []byte, needle string) bool {
 			return false
 		}
 		bi += szb
+		ni += szn
+	}
+	return true
+}
+
+// runeFoldContainsString is runeFoldContains for a string haystack, used
+// by the content cache. Kept separate from the []byte version because
+// rune decoding differs (DecodeRuneInString vs DecodeRune) and neither
+// should pay a conversion that allocates.
+func runeFoldContainsString(s, needle string) bool {
+	first, _ := utf8.DecodeRuneInString(needle)
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if size <= 0 {
+			break
+		}
+		if unicode.ToLower(r) == first && matchFoldAtString(s[i:], needle) {
+			return true
+		}
+		i += size
+	}
+	return false
+}
+
+func matchFoldAtString(s, needle string) bool {
+	si, ni := 0, 0
+	for ni < len(needle) {
+		if si >= len(s) {
+			return false
+		}
+		rs, szs := utf8.DecodeRuneInString(s[si:])
+		if szs <= 0 {
+			return false
+		}
+		rn, szn := utf8.DecodeRuneInString(needle[ni:])
+		if unicode.ToLower(rs) != rn {
+			return false
+		}
+		si += szs
 		ni += szn
 	}
 	return true

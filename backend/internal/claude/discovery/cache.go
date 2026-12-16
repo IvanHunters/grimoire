@@ -21,6 +21,7 @@ type cacheEntry struct {
 	SessionID    string
 	SanitizedDir string
 	State        string
+	Name         string // ai-title / first-prompt, same source as TranscriptViewer
 	Units        []SearchableUnit
 }
 
@@ -98,6 +99,13 @@ func reconcileEntry(cacheRoot, sourcePath string, mtimeNano, sizeBytes int64, se
 	if err != nil {
 		return nil, err
 	}
+	// Capture the session name at extraction time (same source as the
+	// live scan's lazy ReadHeader) so a cache hit needs no extra disk read
+	// to label a match.
+	var name string
+	if hdr, herr := ReadHeader(sourcePath); herr == nil {
+		name = hdr.Name
+	}
 	e := &cacheEntry{
 		SourcePath:   sourcePath,
 		MtimeNano:    mtimeNano,
@@ -105,6 +113,7 @@ func reconcileEntry(cacheRoot, sourcePath string, mtimeNano, sizeBytes int64, se
 		SessionID:    sessionID,
 		SanitizedDir: sanitizedDir,
 		State:        state,
+		Name:         name,
 		Units:        units,
 	}
 	// A failed cache write must not fail the search: the entry is still

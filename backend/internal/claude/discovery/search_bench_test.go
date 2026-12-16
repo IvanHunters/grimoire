@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // makeAssistantLine builds one assistant JSONL event whose text body is
@@ -173,6 +174,61 @@ func BenchmarkSearchCorpus(b *testing.B) {
 	}
 }
 
+func BenchmarkContentCacheSearch(b *testing.B) {
+	root := b.TempDir()
+	b.Setenv("CLAUDE_PROJECTS_DIR", root)
+	for d := 0; d < 20; d++ {
+		dir := filepath.Join(root, fmt.Sprintf("-proj-%d", d))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		for s := 0; s < 8; s++ {
+			writeBenchTranscript(b, dir, fmt.Sprintf("uuid-%d-%d", d, s), 1000, 1024, 400, "kubernetes")
+		}
+	}
+	cache := NewContentCache(b.TempDir())
+	if _, err := cache.Reconcile(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := cache.Search(ctx, "kubernetes", "", 100); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkContentCacheReconcileWarm measures an incremental reconcile
+// over an already-warm cache (nothing changed): the steady-state cost the
+// background loop pays on each tick.
+func BenchmarkContentCacheReconcileWarm(b *testing.B) {
+	root := b.TempDir()
+	b.Setenv("CLAUDE_PROJECTS_DIR", root)
+	for d := 0; d < 20; d++ {
+		dir := filepath.Join(root, fmt.Sprintf("-proj-%d", d))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		for s := 0; s < 8; s++ {
+			writeBenchTranscript(b, dir, fmt.Sprintf("uuid-%d-%d", d, s), 1000, 1024, 400, "kubernetes")
+		}
+	}
+	cache := NewContentCache(b.TempDir())
+	ctx := context.Background()
+	if _, err := cache.Reconcile(ctx); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := cache.Reconcile(ctx); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 // BenchmarkSearchRealCorpus runs against the user's actual
 // ~/.claude/projects tree so the numbers reflect the real 3+ GB corpus,
 // not a synthetic one. Skipped unless BENCH_REAL_CORPUS names the query,
@@ -190,6 +246,34 @@ func BenchmarkSearchRealCorpus(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if _, err := Search(ctx, query, "", 100); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkContentCacheRealCorpus builds the content cache over the real
+// ~/.claude/projects tree once (reported separately), then measures warm
+// cache searches. Same gate as BenchmarkSearchRealCorpus.
+func BenchmarkContentCacheRealCorpus(b *testing.B) {
+	query := os.Getenv("BENCH_REAL_CORPUS")
+	if query == "" {
+		b.Skip("set BENCH_REAL_CORPUS=<query> to benchmark against ~/.claude/projects")
+	}
+	if _, err := ProjectsRoot(); err != nil {
+		b.Skipf("no projects root: %v", err)
+	}
+	cache := NewContentCache(b.TempDir())
+	ctx := context.Background()
+	start := time.Now()
+	built, err := cache.Reconcile(ctx)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Logf("cold reconcile built %d entries in %s", built, time.Since(start))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := cache.Search(ctx, query, "", 100); err != nil {
 			b.Fatal(err)
 		}
 	}
