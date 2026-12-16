@@ -98,6 +98,39 @@ func BenchmarkExtractSearchable(b *testing.B) {
 	}
 }
 
+func BenchmarkReconcileEntry(b *testing.B) {
+	cacheRoot := b.TempDir()
+	srcDir := b.TempDir()
+	path := writeBenchTranscript(b, srcDir, "bench-uuid", 4000, 2048, 500, "kubernetes")
+	info, err := os.Stat(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	mt, sz := info.ModTime().UnixNano(), info.Size()
+	// Warm the cache once so the hit path is what we measure.
+	if _, err := reconcileEntry(cacheRoot, path, mt, sz, "bench-uuid", "-x", SessionStateActive); err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("cache-hit", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := reconcileEntry(cacheRoot, path, mt, sz, "bench-uuid", "-x", SessionStateActive); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("rebuild", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			// A changed fingerprint forces the extract+store path.
+			if _, err := reconcileEntry(cacheRoot, path, mt+int64(i)+1, sz, "bench-uuid", "-x", SessionStateActive); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 func BenchmarkSearchFile(b *testing.B) {
 	dir := b.TempDir()
 	// 4000 lines of ~2KB each ≈ 8 MB transcript, matches every 500th line.
