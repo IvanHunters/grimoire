@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -17,6 +18,51 @@ import (
 	"github.com/ivanohotnikov/markdown-editor/internal/claude/discovery"
 	"github.com/ivanohotnikov/markdown-editor/internal/storage"
 )
+
+// resolveTranscriptPath maps a session id to its on-disk transcript file.
+//
+// The id the UI holds is frequently NOT the name the JSONL is stored under:
+// a quick terminal is addressed by a global-*/note-* handle while claude
+// writes under the worker's own uuid, and a session's worker uuid can drift
+// across resume cycles. The authoritative mapping is the session's
+// daemon_uuid recorded in Mongo, which survives worker exits and backend
+// restarts, unlike the in-memory manager. Lookup order:
+//
+//  1. SessionPath(sessionID) — the id already names a transcript.
+//  2. DB daemon_uuid — persistent pointer; this is what makes export,
+//     transcript view and compact of a terminated/dormant session find the
+//     file that is sitting on disk instead of returning 404.
+//  3. manager DaemonUUID / newest-jsonl-in-cwd — a live worker that drifted
+//     to a different transcript uuid.
+func (h *Handler) resolveTranscriptPath(ctx context.Context, sessionID string) (string, error) {
+	if p, err := discovery.SessionPath(sessionID); err == nil {
+		return p, nil
+	}
+	if h.db != nil {
+		if uuid, err := storage.NewSessionStorage(h.db).GetSessionDaemonUUID(ctx, sessionID); err == nil && uuid != "" && uuid != sessionID {
+			if p, err := discovery.SessionPath(uuid); err == nil {
+				return p, nil
+			}
+		}
+	}
+	if h.sessionManager != nil {
+		if sess, err := h.sessionManager.Get(sessionID); err == nil && sess != nil {
+			if sess.DaemonUUID != "" && sess.DaemonUUID != sessionID {
+				if p, err := discovery.SessionPath(sess.DaemonUUID); err == nil {
+					return p, nil
+				}
+			}
+			if sess.WorkingDir != "" {
+				if uuid := newestJSONLInCwdAPI(sess.WorkingDir); uuid != "" {
+					if p, err := discovery.SessionPath(uuid); err == nil {
+						return p, nil
+					}
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("no transcript found for session %s", sessionID)
+}
 
 // newestJSONLInCwdAPI returns the UUID of the most recently modified
 // transcript in the cwd's sanitized project dir, or "" if none. Used
@@ -100,7 +146,7 @@ func (h *Handler) SearchSessions(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	hits, err := discovery.Search(ctx, query, cwd, limit)
+	hits, err := discovery.SearchCached(ctx, query, cwd, limit)
 	if err != nil {
 		h.logger.Error("search sessions failed", "error", err)
 		http.Error(w, "Internal server error", http.StatusInternalServerError)
@@ -242,7 +288,9 @@ func (h *Handler) SessionRawJSONL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, err := discovery.SessionPath(sessionID)
+	ctx, cancel := folderCtx(r)
+	defer cancel()
+	path, err := h.resolveTranscriptPath(ctx, sessionID)
 	if err != nil {
 		http.Error(w, "transcript not found", http.StatusNotFound)
 		return
@@ -280,7 +328,9 @@ func (h *Handler) SessionTranscript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, err := discovery.SessionPath(sessionID)
+	ctx, cancel := folderCtx(r)
+	defer cancel()
+	path, err := h.resolveTranscriptPath(ctx, sessionID)
 	if err != nil {
 		http.Error(w, "transcript not found", http.StatusNotFound)
 		return
@@ -445,40 +495,13 @@ func (h *Handler) CompactSession(w http.ResponseWriter, r *http.Request) {
 	settings := body.resolve()
 	genLedger := settings.GenerateLedger
 
-	// Resolve transcript path with three-step lookup so compact works
-	// even when the UI sends a worker UUID (drift after resume cycles)
-	// instead of the canonical JSONL UUID:
-	//   1. SessionPath(sessionID) — happy path (sessionID == JSONL).
-	//   2. Manager.Get(sessionID).DaemonUUID — for resume sessions we
-	//      pin DaemonUUID to the resume-source UUID, which IS the
-	//      JSONL.
-	//   3. newestJSONLInCwd(workingDir) — last resort.
-	path, err := discovery.SessionPath(sessionID)
-	if err != nil && h.sessionManager != nil {
-		if sess, getErr := h.sessionManager.Get(sessionID); getErr == nil && sess != nil {
-			if sess.DaemonUUID != "" && sess.DaemonUUID != sessionID {
-				if p, e := discovery.SessionPath(sess.DaemonUUID); e == nil {
-					path = p
-					err = nil
-					h.logger.Info("compact: resolved via DaemonUUID",
-						"session_id", sessionID,
-						"resolved_uuid", sess.DaemonUUID)
-				}
-			}
-			if err != nil && sess.WorkingDir != "" {
-				if uuid := newestJSONLInCwdAPI(sess.WorkingDir); uuid != "" {
-					if p, e := discovery.SessionPath(uuid); e == nil {
-						path = p
-						err = nil
-						h.logger.Info("compact: resolved via newest-jsonl-in-cwd",
-							"session_id", sessionID,
-							"resolved_uuid", uuid,
-							"cwd", sess.WorkingDir)
-					}
-				}
-			}
-		}
-	}
+	// Resolve the transcript via the shared resolver: the id may be a
+	// grimoire handle, or a worker UUID that drifted across resume cycles,
+	// so the canonical JSONL lives under the DB's daemon_uuid pointer or
+	// the live worker's uuid rather than the id itself.
+	ctx, cancel := folderCtx(r)
+	defer cancel()
+	path, err := h.resolveTranscriptPath(ctx, sessionID)
 	if err != nil {
 		http.Error(w, "transcript not found", http.StatusNotFound)
 		return

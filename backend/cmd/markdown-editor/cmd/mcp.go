@@ -2244,7 +2244,7 @@ func registerSessionTools(s *server.MCPServer, mcpCtx *MCPContext) {
 				}
 			}
 
-			contentHits, err := discovery.Search(ctx, query, cwd, limit*3)
+			contentHits, err := discovery.SearchCached(ctx, query, cwd, limit*3)
 			if err != nil {
 				mcpCtx.logger.Warn("transcript content search failed", slog.Any("error", err))
 			}

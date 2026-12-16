@@ -180,6 +180,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 		logger.Info("legacy trash migrated into the session store", slog.Int("folders", moved))
 	}
 
+	// Warm the session-search content cache in the background. Non-blocking:
+	// startup never waits on the corpus walk, and searches stay correct via
+	// the cache's read-through until the first reconcile finishes. Bound to
+	// schedCtx so the loop stops on shutdown.
+	if cacheDir, err := discovery.SearchCacheRoot(); err != nil {
+		logger.Warn("resolve search cache dir failed", slog.Any("error", err))
+	} else {
+		discovery.StartContentCache(schedCtx, cacheDir, 30*time.Second, logger)
+	}
+
 	// Setup HTTP server
 	handler := api.NewHandler(cfg, db, manager, logger)
 	handler.SetTaskRunner(sched)
