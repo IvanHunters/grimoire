@@ -209,12 +209,21 @@ export const sessionsAPI = {
   },
 
   // Substring search across user/assistant message bodies in every
-  // transcript. Pass cwd to scope; default limit 100.
-  search: async (q: string, opts: { cwd?: string; limit?: number } = {}): Promise<SessionSearchHit[]> => {
+  // transcript. Pass cwd to scope; default limit 100. Pass signal to
+  // cancel an in-flight search when the query changes — the backend
+  // honours request cancellation and stops scanning, so a superseded
+  // search does not keep a full-corpus scan running server-side.
+  search: async (
+    q: string,
+    opts: { cwd?: string; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<SessionSearchHit[]> => {
     const params: Record<string, string | number> = { q }
     if (opts.cwd) params.cwd = opts.cwd
     if (opts.limit) params.limit = opts.limit
-    const response = await apiClient.get<SessionSearchHit[]>('/sessions/search', { params })
+    const response = await apiClient.get<SessionSearchHit[]>('/sessions/search', {
+      params,
+      signal: opts.signal,
+    })
     return response.data
   },
 

@@ -142,14 +142,18 @@ export function ClaudeSessionsPanel({
   // by name. Cleared when the query is short/empty.
   useEffect(() => {
     let cancelled = false
+    const controller = new AbortController()
     const t = window.setTimeout(() => {
       const q = query.trim()
       if (q.length < 2) { if (!cancelled) setContentHitIds(new Set()); return }
-      sessionsAPI.search(q, { limit: 100 })
+      sessionsAPI.search(q, { limit: 100, signal: controller.signal })
         .then((hits) => { if (!cancelled) setContentHitIds(new Set(hits.map((h) => h.sessionId))) })
-        .catch(() => { /* transient search failure — keep prior hits */ })
+        .catch(() => { /* transient/aborted search — keep prior hits */ })
     }, 250)
-    return () => { cancelled = true; window.clearTimeout(t) }
+    // Abort the in-flight request too, not just drop its result: the
+    // backend stops its scan when the request is cancelled, so a
+    // superseded query does not leave a full-corpus scan running.
+    return () => { cancelled = true; window.clearTimeout(t); controller.abort() }
   }, [query])
   // Session ids currently open in a live UI surface — the active Quick
   // Terminal tab and any chat/attach modal (ResumeChatModal) — published

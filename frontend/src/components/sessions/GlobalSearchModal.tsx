@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Search, X } from 'lucide-react'
 import { sessionsAPI, type SessionSearchHit } from '../../api/sessions'
+import { isAbortError } from '../../utils/abort'
 
 interface GlobalSearchModalProps {
   visible: boolean
@@ -48,10 +49,11 @@ function GlobalSearchModal({ visible, onClose, onOpenHit }: GlobalSearchModalPro
       return
     }
     let cancelled = false
+    const controller = new AbortController()
     setLoading(true)
     const timer = setTimeout(() => {
       sessionsAPI
-        .search(query.trim(), { limit: 80 })
+        .search(query.trim(), { limit: 80, signal: controller.signal })
         .then((results) => {
           if (!cancelled) {
             setHits(results)
@@ -59,7 +61,9 @@ function GlobalSearchModal({ visible, onClose, onOpenHit }: GlobalSearchModalPro
           }
         })
         .catch((e) => {
-          if (!cancelled) setError(String(e?.message ?? e))
+          // An aborted request is not a failure: the next keystroke
+          // superseded it. Only surface real errors.
+          if (!cancelled && !isAbortError(e)) setError(String(e?.message ?? e))
         })
         .finally(() => {
           if (!cancelled) setLoading(false)
@@ -68,6 +72,8 @@ function GlobalSearchModal({ visible, onClose, onOpenHit }: GlobalSearchModalPro
     return () => {
       cancelled = true
       clearTimeout(timer)
+      // Cancel the in-flight scan server-side, not just its result.
+      controller.abort()
     }
   }, [query, visible])
 
