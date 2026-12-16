@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // writeSearchFixture writes a JSONL with user/assistant messages plus
@@ -175,6 +176,42 @@ func TestSearch_SnippetWindowsAroundMatch(t *testing.T) {
 	}
 	if len(hits[0].Snippet) > 250 {
 		t.Errorf("snippet too long: %d chars", len(hits[0].Snippet))
+	}
+}
+
+// When the result cap is smaller than the number of matching sessions,
+// the survivors must be the most recently modified ones — that is the
+// point of scanning newest-first and truncating by recency. The old
+// serial scan kept whatever came first in project-dir alphabetical
+// order, which is arbitrary.
+func TestSearch_RecentSessionsSurviveTheCap(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_PROJECTS_DIR", root)
+	dir := filepath.Join(root, "-x")
+	os.MkdirAll(dir, 0755)
+
+	// Two sessions, both match. "old" is named to sort FIRST
+	// alphabetically, so a sessionId-ordered cap would wrongly keep it.
+	oldPath := writeSearchFixture(t, dir, "aaaa-old", "shared marker text", "")
+	newPath := writeSearchFixture(t, dir, "zzzz-new", "shared marker text", "")
+	old := time.Now().Add(-72 * time.Hour)
+	recent := time.Now()
+	if err := os.Chtimes(oldPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(newPath, recent, recent); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, err := Search(context.Background(), "shared marker", "", 1)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("cap not enforced: got %d hits", len(hits))
+	}
+	if hits[0].SessionID != "zzzz-new" {
+		t.Errorf("cap kept %q, want the newer session zzzz-new", hits[0].SessionID)
 	}
 }
 
