@@ -333,12 +333,13 @@ func searchFile(ctx context.Context, path, sessionID, sanitizedDir, lowerQ, stat
 	return hits, scanner.Err()
 }
 
-// extractMatchedTextLine pulls the textual content from a user/assistant
-// JSONL event and confirms the match is in the text body, not metadata.
-// Returns role and the trimmed snippet (max ~200 chars centered around
-// match). For event types we don't care about (permission-mode, etc),
-// returns ok=false.
-func extractMatchedTextLine(line []byte, lowerQ string) (role string, snippet string, ok bool) {
+// extractLineText pulls the searchable prose from one user/assistant
+// JSONL event. It is the single source of truth for "what text is
+// searchable in a line": both the live scan (extractMatchedTextLine) and
+// the content cache (ExtractSearchable) go through it, so a cache hit and
+// a direct scan can never disagree about what a session contains. Returns
+// ok=false for metadata event types and for empty bodies.
+func extractLineText(line []byte) (role string, text string, ok bool) {
 	var ev struct {
 		Type    string          `json:"type"`
 		Message json.RawMessage `json:"message"`
@@ -353,8 +354,21 @@ func extractMatchedTextLine(line []byte, lowerQ string) (role string, snippet st
 		return "", "", false
 	}
 
-	text := extractMessageText(ev.Message)
+	text = extractMessageText(ev.Message)
 	if text == "" {
+		return "", "", false
+	}
+	return ev.Type, text, true
+}
+
+// extractMatchedTextLine pulls the textual content from a user/assistant
+// JSONL event and confirms the match is in the text body, not metadata.
+// Returns role and the trimmed snippet (max ~200 chars centered around
+// match). For event types we don't care about (permission-mode, etc),
+// returns ok=false.
+func extractMatchedTextLine(line []byte, lowerQ string) (role string, snippet string, ok bool) {
+	r, text, ok := extractLineText(line)
+	if !ok {
 		return "", "", false
 	}
 	lowerText := strings.ToLower(text)
@@ -362,7 +376,7 @@ func extractMatchedTextLine(line []byte, lowerQ string) (role string, snippet st
 	if idx < 0 {
 		return "", "", false
 	}
-	return ev.Type, snippetAround(text, idx, len(lowerQ), 200), true
+	return r, snippetAround(text, idx, len(lowerQ), 200), true
 }
 
 // extractMessageText handles both user-string and assistant-array

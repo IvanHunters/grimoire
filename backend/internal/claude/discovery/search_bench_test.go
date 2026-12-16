@@ -76,6 +76,28 @@ func BenchmarkContainsFold(b *testing.B) {
 	})
 }
 
+func BenchmarkExtractSearchable(b *testing.B) {
+	dir := b.TempDir()
+	// ~8 MB transcript, matches sparse (irrelevant to extraction cost).
+	path := writeBenchTranscript(b, dir, "bench-uuid", 4000, 2048, 500, "kubernetes")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		f, err := os.Open(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		units, err := ExtractSearchable(f)
+		f.Close()
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(units) == 0 {
+			b.Fatal("expected units")
+		}
+	}
+}
+
 func BenchmarkSearchFile(b *testing.B) {
 	dir := b.TempDir()
 	// 4000 lines of ~2KB each ≈ 8 MB transcript, matches every 500th line.
