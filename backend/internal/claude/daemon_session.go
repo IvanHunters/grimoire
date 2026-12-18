@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -13,60 +14,139 @@ import (
 	"github.com/ivanohotnikov/markdown-editor/internal/models"
 )
 
-// discoverForkJSONL finds the JSONL file claude wrote for a fork
-// session. claude --fork-session generates its own UUID (different
-// from the one we passed to daemon.Dispatch), so the JSONL filename
-// is unknown until we look on disk. Polls the cwd's sanitized project
-// directory for files with mtime ≥ dispatchedAt, returns the newest
-// matching UUID (basename without .jsonl). Returns "" on timeout or
-// if discovery.ProjectsRoot isn't resolvable.
+// Fork-discovery poll bounds. Package vars (not consts) so tests can
+// shrink the window and avoid the production 45s wait on the timeout path.
 //
-// Bounded poll: 6 attempts × 250ms = ~1.5s total wait. Claude usually
-// writes its first JSONL line within a few hundred ms of dispatch.
-func discoverForkJSONL(workingDir string, dispatchedAt time.Time, logger *slog.Logger) string {
+// 45s window: claude --fork-session writes the forked transcript LAZILY —
+// on the current corpus and claude version it lands on disk tens of seconds
+// after dispatch (observed 9-39s), not within the sub-second window a fresh
+// session takes. The old 1.5s poll always timed out, so the fork row kept the
+// daemon-dispatched UUID (which never gets a JSONL) and the fork showed empty.
+// discoverForkJSONL early-exits the moment the file appears, so the typical
+// cost is the real write delay, not the full window.
+var (
+	forkDiscoverWindow       = 45 * time.Second
+	forkDiscoverPollInterval = 500 * time.Millisecond
+)
+
+// snapshotForkDir records the set of *.jsonl basenames (without extension)
+// present in the cwd's sanitized project directory. The caller takes this
+// snapshot BEFORE dispatching a fork so discoverForkJSONL can identify the
+// fork's transcript as the one NEW basename that appears afterwards. Returns
+// an empty set when discovery.ProjectsRoot isn't resolvable or the directory
+// cannot be read (the fork's file is still new relative to an empty baseline).
+func snapshotForkDir(workingDir string) map[string]struct{} {
+	set := make(map[string]struct{})
+	root, err := discovery.ProjectsRoot()
+	if err != nil {
+		return set
+	}
+	dir := filepath.Join(root, discovery.SanitizeCwd(workingDir))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return set
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		set[strings.TrimSuffix(name, ".jsonl")] = struct{}{}
+	}
+	return set
+}
+
+// discoverForkJSONL finds the JSONL file claude wrote for a fork session.
+// claude --fork-session generates its own UUID (different from the one we
+// passed to daemon.Dispatch), so the JSONL filename is unknown until we look
+// on disk.
+//
+// Discovery is a set-difference against preExisting (snapshotForkDir taken
+// before dispatch): it polls the cwd's sanitized project directory for
+// basenames that were NOT in the baseline. This removes the old mtime-only
+// logic's false positive where a SIBLING session appending to a pre-existing
+// transcript (newer mtime) was mistaken for the fork: pre-existing files are
+// in the baseline, so only genuinely new files are candidates.
+//
+// Adoption is deliberately conservative because claude --fork-session writes
+// the fork under a UUID unrelated to our dispatched one and leaves NO on-disk
+// link to the parent (no parent field; message UUIDs are regenerated; the
+// leading summary is shared across all sessions of the project). The cwd is
+// also shared by every grimoire session of the project, so a new file in the
+// window is not necessarily THIS fork:
+//   - exactly one new file: adopt it (the common case — a lone, slow fork);
+//   - more than one new file: refuse (return ""). Guessing the newest would
+//     stamp a bogus ".fork" marker onto an unrelated real session and corrupt
+//     its identity. Refusing leaves the fork on its dispatched UUID, the same
+//     safe outcome as a timeout;
+//   - none yet: keep polling until forkDiscoverWindow, early-exiting the
+//     moment a single new file appears so the typical cost is the real write
+//     delay, not the full window.
+//
+// Returns "" on timeout, ambiguity, or if discovery.ProjectsRoot isn't
+// resolvable.
+func discoverForkJSONL(workingDir string, preExisting map[string]struct{}, logger *slog.Logger) string {
 	root, err := discovery.ProjectsRoot()
 	if err != nil {
 		return ""
 	}
-	dir := root + "/" + discovery.SanitizeCwd(workingDir)
-	// Account for filesystem mtime resolution — subtract a small
-	// fudge so files written in the same second qualify.
-	cutoff := dispatchedAt.Add(-500 * time.Millisecond)
-	for attempt := 0; attempt < 6; attempt++ {
-		time.Sleep(250 * time.Millisecond)
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
+	dir := filepath.Join(root, discovery.SanitizeCwd(workingDir))
+	deadline := time.Now().Add(forkDiscoverWindow)
+	for {
+		candidates := newForkCandidates(dir, preExisting)
+		switch {
+		case len(candidates) == 1:
+			return candidates[0]
+		case len(candidates) > 1:
+			if logger != nil {
+				logger.Warn("fork JSONL ambiguous: multiple new transcripts in cwd, not adopting any",
+					slog.String("dir", dir),
+					slog.Int("new_count", len(candidates)),
+				)
+			}
+			return ""
 		}
-		var newest string
-		var newestMtime time.Time
-		for _, e := range entries {
-			name := e.Name()
-			if !strings.HasSuffix(name, ".jsonl") {
-				continue
-			}
-			info, err := e.Info()
-			if err != nil {
-				continue
-			}
-			if info.ModTime().Before(cutoff) {
-				continue
-			}
-			if info.ModTime().After(newestMtime) {
-				newestMtime = info.ModTime()
-				newest = strings.TrimSuffix(name, ".jsonl")
-			}
+		if time.Now().After(deadline) {
+			break
 		}
-		if newest != "" {
-			return newest
-		}
+		time.Sleep(forkDiscoverPollInterval)
 	}
 	if logger != nil {
 		logger.Warn("fork JSONL not discovered within timeout",
 			slog.String("dir", dir),
+			slog.Duration("waited", forkDiscoverWindow),
 		)
 	}
 	return ""
+}
+
+// newForkCandidates returns the basenames (without .jsonl) of transcript files
+// in dir that are absent from the preExisting baseline. Subdirectories and
+// non-.jsonl entries are ignored.
+func newForkCandidates(dir string, preExisting map[string]struct{}) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		uuid := strings.TrimSuffix(name, ".jsonl")
+		if _, existed := preExisting[uuid]; existed {
+			continue
+		}
+		out = append(out, uuid)
+	}
+	return out
 }
 
 // getHistoricalPath resolves a session UUID to its on-disk JSONL path
@@ -344,7 +424,14 @@ func startDaemonSessionResume(
 		},
 	}
 
-	dispatchedAt := time.Now()
+	// Snapshot the fork's project directory BEFORE dispatch so the discovery
+	// below can identify claude's lazily-written fork transcript as the one
+	// NEW file that appears, rather than racing a short mtime window.
+	var forkBaseline map[string]struct{}
+	if fork {
+		forkBaseline = snapshotForkDir(workingDir)
+	}
+
 	disp, err := client.Dispatch(opts)
 	if err != nil {
 		return nil, fmt.Errorf("dispatch resume: %w", err)
@@ -361,11 +448,11 @@ func startDaemonSessionResume(
 	// — NOT under disp.SessionID. If we leave DaemonUUID=disp.SessionID,
 	// the listing shows TWO rows for one conversation: the live
 	// row keyed by disp.SessionID AND the historical row keyed by the
-	// real UUID. Discover the real UUID by polling the cwd dir for
-	// the freshly-written JSONL (mtime > dispatchedAt) and rewrite
-	// disp.SessionID to that.
+	// real UUID. Discover the real UUID via set-difference against the
+	// pre-dispatch snapshot (the one new basename in the cwd dir) and
+	// rewrite disp.SessionID to that.
 	if fork {
-		if realUUID := discoverForkJSONL(workingDir, dispatchedAt, logger); realUUID != "" {
+		if realUUID := discoverForkJSONL(workingDir, forkBaseline, logger); realUUID != "" {
 			logger.Info("fork real session UUID discovered",
 				slog.String("dispatched_uuid", disp.SessionID),
 				slog.String("real_uuid", realUUID),
