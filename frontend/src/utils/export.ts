@@ -58,6 +58,24 @@ async function loadUnicodeFontBase64(): Promise<string | null> {
   }
 }
 
+let webFontLoaded = false
+// Load the Unicode font as a browser web font too, not only into jsPDF's VFS.
+// svg2pdf measures diagram label width via the browser (getComputedTextLength)
+// to apply text-anchor:middle; without the real font the browser measures a
+// fallback metric, so the label renders off-center in the PDF. Loading it here
+// makes that measurement match the DejaVuSans glyphs svg2pdf actually draws.
+async function ensureUnicodeWebFont(): Promise<void> {
+  if (webFontLoaded || typeof FontFace === 'undefined' || !document.fonts) return
+  try {
+    const face = new FontFace(UNICODE_FONT_ID, `url(${UNICODE_FONT_URL})`)
+    await face.load()
+    document.fonts.add(face)
+    webFontLoaded = true
+  } catch {
+    // Non-fatal: labels may be centered slightly off, but nothing crashes.
+  }
+}
+
 async function registerUnicodeFont(pdf: jsPDF): Promise<void> {
   const b64 = await loadUnicodeFontBase64()
   if (!b64) return
@@ -69,6 +87,7 @@ async function registerUnicodeFont(pdf: jsPDF): Promise<void> {
     // paintInvisibleTextLayer time — cyrillic won't be searchable but
     // rendering doesn't crash.
   }
+  await ensureUnicodeWebFont()
 }
 
 /**
@@ -714,6 +733,21 @@ function fitBox(aspect: number, boxW: number, boxH: number, marginX: number, mar
   return { x: marginX + (boxW - w) / 2, y: marginY + (boxH - h) / 2, w, h }
 }
 
+// Place a diagram at its natural pixel size (converted to mm at 96dpi), centered,
+// shrinking to fit the content area but never enlarging. The raster path draws a
+// small wide diagram inside a full-width container so it stays small; the vector
+// path draws the SVG alone, so without this cap fitBox would blow a tiny two-node
+// diagram up to fill the whole landscape page.
+const DOM_PX_PER_MM = 96 / 25.4
+function naturalFitBox(pxW: number, pxH: number, boxW: number, boxH: number, marginX: number, marginY: number): FitBox {
+  const wmm = pxW / DOM_PX_PER_MM
+  const hmm = pxH / DOM_PX_PER_MM
+  const scale = Math.min(boxW / wmm, boxH / hmm, 1)
+  const w = wmm * scale
+  const h = hmm * scale
+  return { x: marginX + (boxW - w) / 2, y: marginY + (boxH - h) / 2, w, h }
+}
+
 // Aspect ratio (width / height) from an SVG viewBox, or null when it is
 // missing or degenerate. Used to size a vector diagram before any raster
 // canvas exists.
@@ -889,7 +923,14 @@ async function renderLandscapePage(pdf: jsPDF, diagram: HTMLElement): Promise<vo
         if (svg.querySelector('foreignObject')) {
           throw new Error('diagram still has a foreignObject after conversion')
         }
-        const box = fitBox(vectorAspect as number, landscapeContentWidth, landscapeContentHeight, PDF_MARGIN_LEFT, PDF_MARGIN_TOP)
+        // Draw at the SVG's natural size (centered, shrink-only) so a small wide
+        // diagram is not enlarged to fill the page. Use the viewBox dimensions,
+        // not getBoundingClientRect, which returns the CSS-stretched width (the
+        // SVG is sized to the container) rather than the diagram's own size.
+        const vb = (svg.getAttribute('viewBox') || '').split(/\s+/).map(parseFloat)
+        const naturalW = vb.length >= 4 && vb[2] > 0 ? vb[2] : svg.getBoundingClientRect().width
+        const naturalH = vb.length >= 4 && vb[3] > 0 ? vb[3] : svg.getBoundingClientRect().height
+        const box = naturalFitBox(naturalW, naturalH, landscapeContentWidth, landscapeContentHeight, PDF_MARGIN_LEFT, PDF_MARGIN_TOP)
         await svg2pdf(svg, pdf, { x: box.x, y: box.y, width: box.w, height: box.h })
       },
       async () => {
