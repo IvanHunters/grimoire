@@ -506,7 +506,10 @@ export function ClaudeSessionsPanel({
           window.dispatchEvent(new CustomEvent('global-terminal-tabs-changed'))
         }
       }
-    } catch {}
+    } catch {
+      // Best-effort cleanup of the mirrored terminal-tabs entry; a malformed
+      // or unwritable localStorage value is not worth surfacing to the user.
+    }
   }
 
   // Kill stops the worker and nothing else. The session stays listed and

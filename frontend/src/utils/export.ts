@@ -537,7 +537,7 @@ export async function exportToPDF(note: Note, previewElement: HTMLElement): Prom
     pdf.save(sanitizeFilename(note.title) + '.pdf')
   } catch (error) {
     console.error('Failed to export PDF:', error)
-    throw new Error('Failed to export to PDF')
+    throw new Error('Failed to export to PDF', { cause: error })
   }
 }
 
@@ -1261,7 +1261,7 @@ function collectTextSpans(preview: HTMLElement, container: HTMLElement, scale: n
 
   // Walk all nodes; capture text-bearing leaves and any code-line spans.
   const walker = document.createTreeWalker(preview, NodeFilter.SHOW_ELEMENT)
-  let node: Node | null = walker.currentNode
+  let node: Node | null
   while ((node = walker.nextNode())) {
     const el = node as HTMLElement
     const tag = el.tagName.toLowerCase()
@@ -1325,7 +1325,7 @@ function collectTextSpans(preview: HTMLElement, container: HTMLElement, scale: n
     // walk descendant text nodes and split each by visual line.
     const textNodes: Text[] = []
     const inner = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-    let tn: Node | null = inner.currentNode
+    let tn: Node | null
     while ((tn = inner.nextNode())) {
       const t = tn as Text
       if (/^\s*$/.test(t.data)) continue
@@ -2034,7 +2034,7 @@ export async function exportToWord(note: Note): Promise<void> {
     downloadBlob(blob, filename)
   } catch (error) {
     console.error('Failed to export Word:', error)
-    throw new Error('Failed to export to Word')
+    throw new Error('Failed to export to Word', { cause: error })
   }
 }
 
@@ -2144,7 +2144,7 @@ export async function exportAllNotesToZip(
     downloadBlob(blob, `notes-backup-${timestamp}.zip`)
   } catch (error) {
     console.error('Failed to export ZIP:', error)
-    throw new Error('Failed to export to ZIP')
+    throw new Error('Failed to export to ZIP', { cause: error })
   }
 }
 
@@ -2152,7 +2152,7 @@ export async function exportAllNotesToZip(
 
 function sanitizeFilename(filename: string): string {
   return filename
-    .replace(/[^a-z0-9_\-\.]/gi, '-')
+    .replace(/[^a-z0-9_\-.]/gi, '-')
     .replace(/--+/g, '-')
     .toLowerCase()
 }
