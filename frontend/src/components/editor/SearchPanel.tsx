@@ -107,7 +107,7 @@ function SearchPanel({ visible, onClose, textareaRef, onUpdateHighlights, onSync
       setMatches(foundMatches)
       setCurrentMatch(foundMatches.length > 0 ? 0 : -1)
       onUpdateHighlights(foundMatches, foundMatches.length > 0 ? 0 : -1)
-    } catch (e) {
+    } catch {
       // Invalid regex
       setMatches([])
       setCurrentMatch(-1)
@@ -247,7 +247,7 @@ function SearchPanel({ visible, onClose, textareaRef, onUpdateHighlights, onSync
         const newCurrentMatch = foundMatches.length > 0 ? 0 : -1
         setCurrentMatch(newCurrentMatch)
         onUpdateHighlights(foundMatches, newCurrentMatch)
-      } catch (e) {
+      } catch {
         setMatches([])
         setCurrentMatch(-1)
         onUpdateHighlights([], -1)

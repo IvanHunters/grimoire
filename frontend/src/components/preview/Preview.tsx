@@ -122,7 +122,7 @@ const Preview = forwardRef<HTMLDivElement, PreviewProps>(({ className = '', cont
                       let targetId = href.slice(1) // Remove #
                       try {
                         targetId = decodeURIComponent(targetId)
-                      } catch (err) {
+                      } catch {
                         // If decoding fails, use as-is
                       }
 

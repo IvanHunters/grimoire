@@ -385,20 +385,6 @@ function MarkdownContent({ children }: { children: string }) {
   )
 }
 
-const URL_RE = /(https?:\/\/[^\s]+)/g
-
-function renderWithLinks(text: string) {
-  const parts = text.split(URL_RE)
-  return parts.map((part, i) =>
-    URL_RE.test(part)
-      ? <a key={i} href={part} target="_blank" rel="noopener noreferrer"
-          onClick={e => e.stopPropagation()}
-          className="text-cyan-500 hover:text-cyan-300 underline underline-offset-2 transition-colors"
-        >{part}</a>
-      : part
-  )
-}
-
 const PRIORITY_COLORS: Record<string, { bg: string; text: string; border: string }> = {
   low:    { bg: 'rgba(100,116,139,0.12)', text: '#94a3b8', border: 'rgba(100,116,139,0.25)' },
   medium: { bg: 'rgba(59,130,246,0.1)',   text: '#60a5fa', border: 'rgba(59,130,246,0.25)' },

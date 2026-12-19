@@ -22,7 +22,7 @@ export interface SessionStatusPillProps {
 export function SessionStatusPill({ state, tempo, detail, needs }: SessionStatusPillProps): JSX.Element | null {
   if (!state && !tempo) return null
   let color = 'bg-slate-500'
-  let label = ''
+  let label: string
   // Priority order matches ChatPanel header badge (badgeMeta) so the
   // sidebar pill and terminal header NEVER show contradictory labels
   // for the same session. tempo=active wins over state=blocked because

@@ -181,8 +181,12 @@ export const TerminalChat = forwardRef<TerminalChatHandle, TerminalChatProps>(
       // and streams fresh PTY output over the same WS into the now-empty
       // terminal.
       if (xtermRef.current) {
-        try { xtermRef.current.clear() } catch {}
-        try { xtermRef.current.reset() } catch {}
+        try { xtermRef.current.clear() } catch {
+          // Best-effort clear: ignore if the terminal was already disposed
+        }
+        try { xtermRef.current.reset() } catch {
+          // Best-effort reset: ignore if the terminal was already disposed
+        }
       }
       sendRestart()
     },
@@ -209,9 +213,13 @@ export const TerminalChat = forwardRef<TerminalChatHandle, TerminalChatProps>(
       // OLD width's wrap points — replayed history bytes render
       // garbled. Sending (cols-1, rows) then (cols, rows) gives
       // claude two SIGWINCHes, forcing a clean repaint.
-      try { fit.fit() } catch {}
+      try { fit.fit() } catch {
+        // Best-effort fit: ignore transient sizing errors
+      }
       requestAnimationFrame(() => {
-        try { fit.fit() } catch {}
+        try { fit.fit() } catch {
+          // Best-effort fit: ignore transient sizing errors
+        }
         scrollToEnd()
         const cols = term.cols
         const rows = term.rows
@@ -225,7 +233,9 @@ export const TerminalChat = forwardRef<TerminalChatHandle, TerminalChatProps>(
           }, 50)
         }
         setTimeout(() => {
-          try { fit.fit() } catch {}
+          try { fit.fit() } catch {
+            // Best-effort fit: ignore transient sizing errors
+          }
           scrollToEnd()
         }, 80)
       })
@@ -384,8 +394,7 @@ export const TerminalChat = forwardRef<TerminalChatHandle, TerminalChatProps>(
     term.focus()
 
     // Single delayed fit after container stabilizes
-    let initialFitTimeout: number | undefined
-    initialFitTimeout = window.setTimeout(() => {
+    const initialFitTimeout: number | undefined = window.setTimeout(() => {
       if (wideReplayRef.current) return
       if (fitAddonRef.current && xtermRef.current) {
         try {

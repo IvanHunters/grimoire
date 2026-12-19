@@ -49,7 +49,7 @@ export default function SearchModal({ visible, onClose, onNoteSelect }: SearchMo
           const content = note.content.toLowerCase()
           const index = content.indexOf(query.toLowerCase())
 
-          let snippet = ''
+          let snippet: string
           if (index !== -1) {
             const start = Math.max(0, index - 50)
             const end = Math.min(note.content.length, index + query.length + 50)

@@ -50,7 +50,7 @@ function ChatPanel({
   onForked,
 }: ChatPanelProps) {
   const { currentNote } = useNotes()
-  const [sessionKey, setSessionKey] = useState(0)
+  const [sessionKey] = useState(0)
   const [showKeyboard, setShowKeyboard] = useState(() => localStorage.getItem('terminal.showKeyboard') !== 'false')
   const [pasteOpen, setPasteOpen] = useState(false)
   const [sessionName, setSessionName] = useState<string>(customSessionName || '')
@@ -191,7 +191,9 @@ function ChatPanel({
           window.dispatchEvent(new CustomEvent('global-terminal-tabs-changed'))
         }
       }
-    } catch {}
+    } catch {
+      // Best-effort cleanup: ignore storage/JSON errors
+    }
     onClose()
   }, [sessionId, onClose])
 
@@ -457,7 +459,9 @@ function ChatPanel({
             try {
               const t = await navigator.clipboard.readText()
               if (t) { sendKey(t); return }
-            } catch {}
+            } catch {
+              // Clipboard read is best-effort: fall through to manual paste
+            }
             setPasteOpen(true)
           }} />
           <TermKey variant="enter"  label="↵"    onPress={() => sendKey('\r')}   />

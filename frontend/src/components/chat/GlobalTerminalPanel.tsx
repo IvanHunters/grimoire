@@ -29,7 +29,9 @@ function loadTabs(): GlobalTab[] {
         return parsed.map(t => ({ sessionId: t.sessionId, label: t.label, sessionKey: 0 }))
       }
     }
-  } catch {}
+  } catch {
+    // Ignore malformed stored tabs: fall back to a fresh terminal
+  }
   return [newTab(1)]
 }
 
@@ -276,7 +278,9 @@ export default function GlobalTerminalPanel({ visible, onClose, onMobileSidebarC
     // Kill stops the worker only. The transcript stays on disk so the
     // session remains listed and resumable — closing a terminal is not
     // a request to throw the conversation away.
-    try { await sessionsAPI.killSession(tab.sessionId) } catch {}
+    try { await sessionsAPI.killSession(tab.sessionId) } catch {
+      // Best-effort kill: the transcript stays resumable even if this fails
+    }
     // REMOVE the tab — do NOT remount it. Bumping sessionKey re-inits the
     // TerminalChat WS, which calls GetOrCreate and respawns a fresh empty
     // worker under a "grimoire-<id>" token — exactly the "killed session
@@ -545,7 +549,9 @@ export default function GlobalTerminalPanel({ visible, onClose, onMobileSidebarC
               window.setTimeout(() => {
                 const r = terminalRefs.current.get(sid)
                 if (!r) return
-                try { r.refit() } catch {}
+                try { r.refit() } catch {
+                  // Best-effort refit: ignore if the terminal is not ready
+                }
               }, 800)
             }}
           />
@@ -568,7 +574,9 @@ export default function GlobalTerminalPanel({ visible, onClose, onMobileSidebarC
               try {
                 const t = await navigator.clipboard.readText()
                 if (t) { sendKey(t); return }
-              } catch {}
+              } catch {
+                // Clipboard read is best-effort: fall through to manual paste
+              }
               setPasteOpen(true)
             }} />
             <TermKey variant="enter"   label="↵"    onPress={() => sendKey('\r')}   />

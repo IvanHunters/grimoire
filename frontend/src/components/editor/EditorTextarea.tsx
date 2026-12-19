@@ -560,8 +560,8 @@ const EditorTextarea = forwardRef<HTMLDivElement, EditorTextareaProps>(
       const end = textarea.selectionEnd
       const selectedText = textarea.value.substring(start, end)
       const text = textarea.value
-      let insertion = ''
-      let cursorOffset = 0
+      let insertion: string
+      let cursorOffset: number
 
       switch (type) {
         case 'bold':
@@ -574,13 +574,14 @@ const EditorTextarea = forwardRef<HTMLDivElement, EditorTextareaProps>(
           cursorOffset = selectedText ? insertion.length : 1
           break
 
-        case 'heading':
+        case 'heading': {
           // Insert at start of line
           const lineStart = text.lastIndexOf('\n', start - 1) + 1
           textarea.value = text.substring(0, lineStart) + '# ' + text.substring(lineStart)
           textarea.selectionStart = textarea.selectionEnd = start + 2
           lastValueRef.current = textarea.value
           return
+        }
 
         case 'link':
           insertion = `[${selectedText || 'link text'}](url)`

@@ -18,5 +18,18 @@ export default defineConfig([
     languageOptions: {
       globals: globals.browser,
     },
+    rules: {
+      // Conventional "intentionally unused" escape hatches: a leading
+      // underscore marks a parameter/variable/caught error kept only for
+      // position or documentation, and a destructured sibling of a rest
+      // element (`const { node, ...props } = x`) is an idiomatic way to omit
+      // a prop from the spread, not dead code.
+      '@typescript-eslint/no-unused-vars': ['error', {
+        argsIgnorePattern: '^_',
+        varsIgnorePattern: '^_',
+        caughtErrorsIgnorePattern: '^_',
+        ignoreRestSiblings: true,
+      }],
+    },
   },
 ])
