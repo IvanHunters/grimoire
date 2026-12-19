@@ -493,6 +493,95 @@ export async function exportToPDF(note: Note, previewElement: HTMLElement): Prom
   }
 }
 
+// An inline (narrow) mermaid diagram that was hidden from the raster so it can
+// be drawn as vector. Box is the SVG's own rect in canvas coordinates (not the
+// wrapper's, which may be wider and would distort the diagram).
+interface InlineDiagramBox {
+  svg: SVGElement
+  xCanvas: number
+  yCanvas: number
+  widthCanvas: number
+  heightCanvas: number
+}
+
+// Before a portrait segment is rasterized, convert each inline mermaid diagram
+// that fits on one page to vector text and hide it (visibility:hidden keeps its
+// layout, so the raster gets a white hole and page-break math is unchanged).
+// Returns the wrappers that were hidden; their SVG is ready for svg2pdf in the
+// slice loop. A diagram is left untouched (and stays in the raster) when there
+// is no Unicode font, it has no usable viewBox, it is taller than a page, or a
+// foreignObject survived conversion.
+function prepareInlineDiagramsForVector(
+  preview: HTMLElement,
+  hasUnicode: boolean,
+  fitsHeightDomPx: number,
+  fontId: string,
+): HTMLElement[] {
+  if (!hasUnicode) return []
+  const hidden: HTMLElement[] = []
+  for (const node of Array.from(preview.querySelectorAll('.mermaid-wrapper'))) {
+    const wrapper = node as HTMLElement
+    const svg = wrapper.querySelector('svg')
+    if (!svg || !isVectorizableSvg(svg)) continue
+    if (wrapper.getBoundingClientRect().height > fitsHeightDomPx) continue
+    vectorizeDiagramText(svg, fontId)
+    if (svg.querySelector('foreignObject')) continue
+    wrapper.style.visibility = 'hidden'
+    hidden.push(wrapper)
+  }
+  return hidden
+}
+
+// Measure each hidden inline diagram's SVG rect in canvas coordinates, matching
+// how collectLinks/collectTextSpans project DOM px onto the raster.
+function collectInlineDiagramBoxes(
+  wrappers: HTMLElement[],
+  container: HTMLElement,
+  scale: number,
+): InlineDiagramBox[] {
+  const cr = container.getBoundingClientRect()
+  const out: InlineDiagramBox[] = []
+  for (const wrapper of wrappers) {
+    const svg = wrapper.querySelector('svg')
+    if (!svg) continue
+    const r = svg.getBoundingClientRect()
+    if (r.width <= 0 || r.height <= 0) continue
+    out.push({
+      svg,
+      xCanvas: (r.left - cr.left) * scale,
+      yCanvas: (r.top - cr.top) * scale,
+      widthCanvas: r.width * scale,
+      heightCanvas: r.height * scale,
+    })
+  }
+  return out
+}
+
+// Draw every inline diagram whose top falls inside the current slice as vector.
+// Forbidden ranges keep each diagram whole on one slice, so its top decides the
+// page. On an svg2pdf failure the diagram is left blank (logged): conversion has
+// already proven the SVG clean, so this is a rare, diagnosable degradation.
+async function paintInlineDiagramLayer(
+  pdf: jsPDF,
+  diagrams: InlineDiagramBox[],
+  startCanvasY: number,
+  endCanvasY: number,
+  pxPerMm: number,
+): Promise<void> {
+  for (const d of diagrams) {
+    if (d.yCanvas < startCanvasY || d.yCanvas >= endCanvasY) continue
+    const xMm = PDF_MARGIN_LEFT + d.xCanvas / pxPerMm
+    const yMm = PDF_MARGIN_TOP + (d.yCanvas - startCanvasY) / pxPerMm
+    const wMm = d.widthCanvas / pxPerMm
+    const hMm = d.heightCanvas / pxPerMm
+    try {
+      await svg2pdf(d.svg, pdf, { x: xMm, y: yMm, width: wMm, height: hMm })
+    } catch (error) {
+      console.warn('inline diagram svg2pdf failed, leaving it blank:', error)
+    }
+  }
+}
+
 async function renderPortraitSegment(pdf: jsPDF, nodes: HTMLElement[]): Promise<number> {
   // Build a container holding only this segment's nodes inside a .markdown-preview wrapper.
   const container = document.createElement('div')
@@ -515,6 +604,13 @@ async function renderPortraitSegment(pdf: jsPDF, nodes: HTMLElement[]): Promise<
     clampImagesToFitPage(container)
 
     const { breakPoints, forbiddenRanges, keepTogether } = collectBreakPointsAndForbidden(previewWrap, container)
+
+    // Convert inline mermaid diagrams to vector and hide them from the raster
+    // (before rasterizing, after break-point math, which stays valid since the
+    // hidden wrappers keep their layout). They are drawn back as vector per slice.
+    const hasUnicode = Object.prototype.hasOwnProperty.call(pdf.getFontList(), UNICODE_FONT_ID)
+    const fitsHeightDomPx = PDF_CONTENT_HEIGHT * (PDF_CONTAINER_WIDTH / PDF_CONTENT_WIDTH)
+    const vectorDiagramWrappers = prepareInlineDiagramsForVector(previewWrap, hasUnicode, fitsHeightDomPx, UNICODE_FONT_ID)
 
     const canvas = await htmlToCanvas(container, {
       pixelRatio: PDF_RENDER_SCALE,
@@ -557,6 +653,10 @@ async function renderPortraitSegment(pdf: jsPDF, nodes: HTMLElement[]): Promise<
     // gets clickable areas on each line.
     const links = collectLinks(previewWrap, container, effectiveScale)
 
+    // Vector inline diagrams, measured in canvas coordinates now that the
+    // effective scale is known.
+    const inlineDiagrams = collectInlineDiagramBoxes(vectorDiagramWrappers, container, effectiveScale)
+
     for (let i = 0; i < pageSlices.length; i++) {
       pdf.addPage('a4', 'portrait')
 
@@ -586,6 +686,9 @@ async function renderPortraitSegment(pdf: jsPDF, nodes: HTMLElement[]): Promise<
       // pixels), so the link rectangles work even though the page body
       // is a raster image. Clipped per slice for links that wrap pages.
       paintLinkLayer(pdf, links, startY, endY, pxPerMm)
+
+      // Vector overlay for inline mermaid diagrams hidden from the raster.
+      await paintInlineDiagramLayer(pdf, inlineDiagrams, startY, endY, pxPerMm)
     }
 
     return pageSlices.length
