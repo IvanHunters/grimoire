@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf'
 import { toCanvas as htmlToCanvas } from 'html-to-image'
 import mermaid from 'mermaid'
+import { svg2pdf } from 'svg2pdf.js'
 import JSZip from 'jszip'
 import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx'
 import type { Note } from '../types/note'
@@ -593,6 +594,154 @@ async function renderPortraitSegment(pdf: jsPDF, nodes: HTMLElement[]): Promise<
   }
 }
 
+interface FitBox { x: number; y: number; w: number; h: number }
+
+// Fit a box of the given aspect ratio into the content area, centered,
+// preserving aspect ratio. All values in mm.
+function fitBox(aspect: number, boxW: number, boxH: number, marginX: number, marginY: number): FitBox {
+  const boxAspect = boxW / boxH
+  let w: number, h: number
+  if (aspect > boxAspect) {
+    w = boxW
+    h = boxW / aspect
+  } else {
+    h = boxH
+    w = boxH * aspect
+  }
+  return { x: marginX + (boxW - w) / 2, y: marginY + (boxH - h) / 2, w, h }
+}
+
+// Aspect ratio (width / height) from an SVG viewBox, or null when it is
+// missing or degenerate. Used to size a vector diagram before any raster
+// canvas exists.
+export function svgViewBoxAspect(svg: SVGElement): number | null {
+  const vb = svg.getAttribute('viewBox')
+  if (!vb) return null
+  const p = vb.split(/\s+/).map(parseFloat)
+  if (p.length < 4 || !(p[2] > 0) || !(p[3] > 0)) return null
+  return p[2] / p[3]
+}
+
+// Whether an SVG is a candidate for the vector path: it needs a usable viewBox
+// to size the output. Any <foreignObject> labels (mermaid v11 flowcharts use
+// them for every node/edge label, and svg2pdf renders foreignObject as nothing)
+// are converted to native <text> by vectorizeDiagramText before svg2pdf runs,
+// so they do not disqualify it here.
+export function isVectorizableSvg(svg: SVGElement): boolean {
+  return svgViewBoxAspect(svg) !== null
+}
+
+// Split a foreignObject label's text into visual lines, honoring the browser's
+// own wrapping (mermaid wraps long node labels to a max width). Returns the
+// trimmed text of each visual line, top to bottom. Layout-dependent: it needs
+// the element laid out in the DOM, so it is covered by the browser export, not
+// jsdom unit tests.
+function splitVisualLines(fo: Element): string[] {
+  const lines: string[] = []
+  const walker = document.createTreeWalker(fo, NodeFilter.SHOW_TEXT)
+  let node: Node | null
+  while ((node = walker.nextNode())) {
+    const data = (node as Text).data
+    if (!data.trim()) continue
+    let curTop: number | null = null
+    let curText = ''
+    for (let i = 0; i < data.length; i++) {
+      const range = document.createRange()
+      range.setStart(node, i)
+      range.setEnd(node, i + 1)
+      const rect = range.getBoundingClientRect()
+      if (rect.width === 0 && rect.height === 0) { curText += data[i]; continue }
+      if (curTop === null || Math.abs(rect.top - curTop) < 2) {
+        if (curTop === null) curTop = rect.top
+        curText += data[i]
+      } else {
+        if (curText.trim()) lines.push(curText.trim())
+        curTop = rect.top
+        curText = data[i]
+      }
+    }
+    if (curText.trim()) lines.push(curText.trim())
+  }
+  return lines
+}
+
+// Make a mermaid SVG fully vectorizable by svg2pdf: replace every <foreignObject>
+// label (which svg2pdf draws as nothing) with native <text>/<tspan> centered on
+// the label's laid-out box, and force the embedded Unicode font on every <text>
+// so cyrillic encodes correctly (svg2pdf writes text in the active jsPDF font,
+// and mermaid's own font is WinAnsi-only). Mutates svg in place. Needs the SVG
+// laid out in the DOM; verified via the browser export, not jsdom.
+function vectorizeDiagramText(svg: SVGElement, fontId: string): void {
+  const svgNs = 'http://www.w3.org/2000/svg'
+  for (const fo of Array.from(svg.querySelectorAll('foreignObject'))) {
+    const parent = fo.parentNode
+    if (!parent) continue
+    if (!(fo.textContent || '').trim()) { parent.removeChild(fo); continue }
+    const inner = fo.querySelector('span, div, p') || fo
+    const cs = getComputedStyle(inner as Element)
+    const fontSize = parseFloat(cs.fontSize) || 16
+    const fill = cs.color || '#333'
+    const weight = cs.fontWeight || '400'
+    const lines = splitVisualLines(fo)
+    if (lines.length === 0) { parent.removeChild(fo); continue }
+    let box: DOMRect
+    try {
+      box = (fo as unknown as SVGGraphicsElement).getBBox()
+    } catch {
+      parent.removeChild(fo)
+      continue
+    }
+    const cx = box.x + box.width / 2
+    const lineH = box.height / lines.length
+    const text = document.createElementNS(svgNs, 'text')
+    text.setAttribute('text-anchor', 'middle')
+    text.setAttribute('dominant-baseline', 'central')
+    text.setAttribute('font-size', String(fontSize))
+    text.setAttribute('font-family', fontId)
+    text.setAttribute('font-weight', weight)
+    text.setAttribute('fill', fill)
+    lines.forEach((line, i) => {
+      const tspan = document.createElementNS(svgNs, 'tspan')
+      tspan.setAttribute('x', String(cx))
+      tspan.setAttribute('y', String(box.y + (i + 0.5) * lineH))
+      tspan.textContent = line
+      text.appendChild(tspan)
+    })
+    parent.insertBefore(text, fo)
+    parent.removeChild(fo)
+  }
+  // Native <text> (sequence/class/state/er/gantt) is drawn in mermaid's
+  // WinAnsi-only font; force the embedded Unicode font so any cyrillic there
+  // encodes too.
+  for (const text of Array.from(svg.querySelectorAll('text'))) {
+    text.setAttribute('font-family', fontId)
+  }
+}
+
+/**
+ * Draw a wide diagram onto the current (landscape) PDF page. Prefers the
+ * vector path (svg2pdf) when a usable SVG is supplied, and falls back to the
+ * raster path on any svg2pdf failure so a diagram svg2pdf cannot handle still
+ * exports exactly as before. Returns which path ran: tests assert on it, and
+ * it is the signal a caller would log to count fallbacks.
+ */
+export async function drawLandscapeDiagram(
+  svgEl: SVGElement | null,
+  vector: (svg: SVGElement) => Promise<void>,
+  raster: () => Promise<void>,
+): Promise<'vector' | 'raster'> {
+  if (svgEl) {
+    try {
+      await vector(svgEl)
+      return 'vector'
+    } catch (error) {
+      console.warn('svg2pdf failed for wide diagram, falling back to raster:', error)
+    }
+  }
+  await raster()
+  return 'raster'
+}
+
 async function renderLandscapePage(pdf: jsPDF, diagram: HTMLElement): Promise<void> {
   // A4 landscape content area in mm
   const landscapeContentWidth = PDF_PAGE_HEIGHT - PDF_MARGIN_LEFT - PDF_MARGIN_RIGHT
@@ -612,30 +761,38 @@ async function renderLandscapePage(pdf: jsPDF, diagram: HTMLElement): Promise<vo
   try {
     await waitForImagesToLoad(container)
 
-    const canvas = await htmlToCanvas(container, {
-      pixelRatio: PDF_RENDER_SCALE,
-      backgroundColor: '#ffffff',
-      cacheBust: true,
-    })
-
     pdf.addPage('a4', 'landscape')
 
-    // Fit the diagram into the landscape content area, centered, preserving aspect ratio.
-    const imgAspect = canvas.width / canvas.height
-    const boxAspect = landscapeContentWidth / landscapeContentHeight
-    let drawW: number, drawH: number
-    if (imgAspect > boxAspect) {
-      drawW = landscapeContentWidth
-      drawH = landscapeContentWidth / imgAspect
-    } else {
-      drawH = landscapeContentHeight
-      drawW = landscapeContentHeight * imgAspect
-    }
-    const offsetX = PDF_MARGIN_LEFT + (landscapeContentWidth - drawW) / 2
-    const offsetY = PDF_MARGIN_TOP + (landscapeContentHeight - drawH) / 2
+    const svgEl = diagramClone.querySelector('svg')
+    // Vectorizing needs the embedded Unicode font registered, since converted
+    // and native labels are drawn with it; without it, fall back to raster so
+    // cyrillic diagram labels never render as garbage.
+    const hasUnicode = Object.prototype.hasOwnProperty.call(pdf.getFontList(), UNICODE_FONT_ID)
+    const vectorAspect = svgEl && hasUnicode && isVectorizableSvg(svgEl) ? svgViewBoxAspect(svgEl) : null
 
-    const imgData = canvas.toDataURL('image/png')
-    pdf.addImage(imgData, 'PNG', offsetX, offsetY, drawW, drawH)
+    await drawLandscapeDiagram(
+      vectorAspect !== null ? svgEl : null,
+      async (svg) => {
+        vectorizeDiagramText(svg, UNICODE_FONT_ID)
+        // If any foreignObject survived conversion, svg2pdf would silently drop
+        // it: throw so drawLandscapeDiagram falls back to raster instead.
+        if (svg.querySelector('foreignObject')) {
+          throw new Error('diagram still has a foreignObject after conversion')
+        }
+        const box = fitBox(vectorAspect as number, landscapeContentWidth, landscapeContentHeight, PDF_MARGIN_LEFT, PDF_MARGIN_TOP)
+        await svg2pdf(svg, pdf, { x: box.x, y: box.y, width: box.w, height: box.h })
+      },
+      async () => {
+        const canvas = await htmlToCanvas(container, {
+          pixelRatio: PDF_RENDER_SCALE,
+          backgroundColor: '#ffffff',
+          cacheBust: true,
+        })
+        const box = fitBox(canvas.width / canvas.height, landscapeContentWidth, landscapeContentHeight, PDF_MARGIN_LEFT, PDF_MARGIN_TOP)
+        const imgData = canvas.toDataURL('image/png')
+        pdf.addImage(imgData, 'PNG', box.x, box.y, box.w, box.h)
+      },
+    )
   } finally {
     document.body.removeChild(container)
   }
