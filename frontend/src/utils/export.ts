@@ -652,14 +652,23 @@ async function renderPortraitSegment(pdf: jsPDF, nodes: HTMLElement[]): Promise<
     clampImagesToFitPage(container)
     sizeInlineMermaidToNatural(container)
 
-    const { breakPoints, forbiddenRanges, keepTogether } = collectBreakPointsAndForbidden(previewWrap, container)
-
     // Convert inline mermaid diagrams to vector and hide them from the raster
-    // (before rasterizing, after break-point math, which stays valid since the
-    // hidden wrappers keep their layout). They are drawn back as vector per slice.
+    // BEFORE break-point math. A vectorized diagram leaves a white hole in the
+    // raster, so it cannot bleed, and collectBreakPointsAndForbidden must know
+    // which wrappers are vectorized to drop the anti-bleed bottom cushion for
+    // them: with the cushion, a diagram's own bottom edge falls inside its
+    // forbidden range and a diagram that fits is pushed onto the next page,
+    // stranding a blank one before it. visibility:hidden keeps the layout, so
+    // the measured boxes are unchanged. They are drawn back as vector per slice.
     const hasUnicode = Object.prototype.hasOwnProperty.call(pdf.getFontList(), UNICODE_FONT_ID)
     const fitsHeightDomPx = PDF_CONTENT_HEIGHT * (PDF_CONTAINER_WIDTH / PDF_CONTENT_WIDTH)
     const vectorDiagramWrappers = prepareInlineDiagramsForVector(previewWrap, hasUnicode, fitsHeightDomPx, UNICODE_FONT_ID)
+
+    const { breakPoints, forbiddenRanges, keepTogether } = collectBreakPointsAndForbidden(
+      previewWrap,
+      container,
+      new Set(vectorDiagramWrappers),
+    )
 
     const canvas = await htmlToCanvas(container, {
       pixelRatio: PDF_RENDER_SCALE,
@@ -1468,9 +1477,12 @@ function paintInvisibleTextLayer(
   }
 }
 
-function collectBreakPointsAndForbidden(
+// Exported for unit tests (export.pagebreak.test.ts pins the vectorized
+// bottom-cushion branch); not used outside this module in production.
+export function collectBreakPointsAndForbidden(
   preview: HTMLElement,
   container: HTMLElement,
+  vectorizedWrappers: Set<Element> = new Set(),
 ): {
   breakPoints: number[]
   forbiddenRanges: Array<[number, number]>
@@ -1691,12 +1703,30 @@ function collectBreakPointsAndForbidden(
     const bottom = r.bottom - containerTop
     if (top > 0) points.add(Math.round(top))
     if (bottom > 0) points.add(Math.round(bottom))
+    // A vectorized inline diagram (this wrapper, or the <svg> inside it) is
+    // hidden from the raster, leaving a white hole: there is no raster bleed
+    // below it, so the anti-bleed BOTTOM cushion must be dropped. With the
+    // cushion the diagram's own bottom edge sits inside its forbidden range,
+    // so a diagram that fits on the current page gets snapped onto the next
+    // one — a wasted blank page plus an orphaned heading. The TOP cushion is
+    // kept (harmless) and raster images/diagrams keep both.
+    //
+    // Dropping the bottom cushion cannot overflow the page: a break that would
+    // land inside the (still present) forbidden range snaps to its TOP, which
+    // defers the WHOLE diagram to the next page — the slice never ends between
+    // the diagram's top and bottom, so the vector (painted only down to
+    // svg-bottom by paintInlineDiagramLayer) is always either fully on this
+    // page or fully deferred. The wrapper's own bottom padding
+    // (.mermaid-wrapper is p-4 in MermaidDiagram.tsx) sits below svg-bottom and
+    // only adds slack; it is not relied on to prevent a cut.
+    const wrapper = el.closest('.mermaid-wrapper')
+    const bottomPad = wrapper && vectorizedWrappers.has(wrapper) ? 0 : IMAGE_BOUNDARY_PADDING
     // Forbidden zone: avoid cutting inside the image (widened by the
     // same padding — a stray candidate near the boundary should snap
     // to the range's top, not fall through).
     forbiddenRanges.push([
       Math.max(0, Math.round(top) - IMAGE_BOUNDARY_PADDING),
-      Math.round(bottom) + IMAGE_BOUNDARY_PADDING,
+      Math.round(bottom) + bottomPad,
     ])
     // Keep-together: extend by cushion above/below so slice boundaries
     // within the padding zone still trigger the deferral snap. Any
@@ -1705,7 +1735,7 @@ function collectBreakPointsAndForbidden(
     // whitespace buffer.
     keepTogether.push([
       Math.max(0, Math.round(top) - IMAGE_BOUNDARY_PADDING),
-      Math.round(bottom) + IMAGE_BOUNDARY_PADDING,
+      Math.round(bottom) + bottomPad,
     ])
   })
 
