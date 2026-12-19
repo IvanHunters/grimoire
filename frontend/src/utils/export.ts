@@ -813,11 +813,18 @@ function vectorizeDiagramText(svg: SVGElement, fontId: string): void {
     parent.insertBefore(text, fo)
     parent.removeChild(fo)
   }
-  // Native <text> (sequence/class/state/er/gantt) is drawn in mermaid's
-  // WinAnsi-only font; force the embedded Unicode font so any cyrillic there
-  // encodes too.
-  for (const text of Array.from(svg.querySelectorAll('text'))) {
-    text.setAttribute('font-family', fontId)
+  // Force the embedded Unicode font on every text node (converted labels plus
+  // native ones in sequence/class/state/er/gantt) so any cyrillic encodes.
+  // Also force normal weight: only the regular DejaVuSans face is registered, so
+  // a bold label (e.g. a class diagram's title) would make svg2pdf look up a
+  // missing DejaVuSans-Bold, fall back to the WinAnsi default and garble the
+  // cyrillic. Set both on <text> and <tspan> and as an important inline style so
+  // it outranks mermaid's own CSS classes on those elements.
+  for (const el of Array.from(svg.querySelectorAll('text, tspan'))) {
+    el.setAttribute('font-family', fontId)
+    el.setAttribute('font-weight', 'normal')
+    ;(el as SVGElement).style.setProperty('font-family', fontId, 'important')
+    ;(el as SVGElement).style.setProperty('font-weight', 'normal', 'important')
   }
 }
 
