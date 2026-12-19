@@ -280,6 +280,35 @@ function clampImagesToFitPage(container: HTMLElement): void {
   void container.offsetHeight
 }
 
+// Pin every inline mermaid diagram to its natural viewBox size (shrunk to fit
+// the content area, never enlarged), centered. PDF_OVERRIDE_CSS scales svgs up
+// to fill the page width like a screenshot (object-fit:contain, height:auto),
+// which blows a small two-node diagram up to a whole page. Setting an explicit
+// width/height here fixes it for both the raster and the vector overlay, and
+// keeps the page-break math on the real diagram size. Runs before break-point
+// collection so those measurements see the pinned size.
+function sizeInlineMermaidToNatural(container: HTMLElement): void {
+  const maxWidthPx = container.clientWidth || PDF_CONTAINER_WIDTH
+  const maxHeightPx = Math.floor(PDF_CONTENT_HEIGHT * (96 / 25.4)) - 80
+  for (const node of Array.from(container.querySelectorAll('.mermaid-wrapper svg'))) {
+    const svg = node as SVGElement
+    const aspect = svgViewBoxAspect(svg)
+    if (aspect === null) continue
+    const vb = (svg.getAttribute('viewBox') || '').split(/\s+/).map(parseFloat)
+    const scale = Math.min(maxWidthPx / vb[2], maxHeightPx / vb[3], 1)
+    const w = Math.round(vb[2] * scale)
+    const h = Math.round(vb[3] * scale)
+    svg.style.setProperty('width', `${w}px`, 'important')
+    svg.style.setProperty('height', `${h}px`, 'important')
+    svg.style.setProperty('max-width', `${w}px`, 'important')
+    svg.style.setProperty('max-height', `${h}px`, 'important')
+    svg.style.setProperty('display', 'block', 'important')
+    svg.style.setProperty('margin-left', 'auto', 'important')
+    svg.style.setProperty('margin-right', 'auto', 'important')
+  }
+  void container.offsetHeight
+}
+
 function appendPdfOverrideStyle(container: HTMLElement): void {
   const style = document.createElement('style')
   style.textContent = PDF_OVERRIDE_CSS
@@ -621,6 +650,7 @@ async function renderPortraitSegment(pdf: jsPDF, nodes: HTMLElement[]): Promise<
     // of defense; this is the second so even when CSS specificity races
     // (rehype-prism, prose, etc.) the image still fits inside one page.
     clampImagesToFitPage(container)
+    sizeInlineMermaidToNatural(container)
 
     const { breakPoints, forbiddenRanges, keepTogether } = collectBreakPointsAndForbidden(previewWrap, container)
 
