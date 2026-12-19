@@ -665,6 +665,11 @@ async function renderPortraitSegment(pdf: jsPDF, nodes: HTMLElement[]): Promise<
       pixelRatio: PDF_RENDER_SCALE,
       backgroundColor: '#ffffff',
       cacheBust: true,
+      // Don't embed web fonts: html-to-image otherwise fetches and parses the
+      // remote font-awesome / prism stylesheets (cdnjs) on every rasterized
+      // segment, which is slow and noisy (cross-origin cssRules errors). The
+      // canvas is drawn in this browser, where the fonts are already loaded.
+      skipFonts: true,
     })
 
     // Browsers cap canvas dimensions (Chrome on macOS clamps to 16384px).
@@ -968,6 +973,7 @@ async function renderLandscapePage(pdf: jsPDF, diagram: HTMLElement): Promise<vo
           pixelRatio: PDF_RENDER_SCALE,
           backgroundColor: '#ffffff',
           cacheBust: true,
+          skipFonts: true,
         })
         const box = fitBox(canvas.width / canvas.height, landscapeContentWidth, landscapeContentHeight, PDF_MARGIN_LEFT, PDF_MARGIN_TOP)
         const imgData = canvas.toDataURL('image/png')
