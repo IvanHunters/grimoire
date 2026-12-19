@@ -27,16 +27,11 @@ interface PreviewProps {
 }
 
 const Preview = forwardRef<HTMLDivElement, PreviewProps>(({ className = '', content = '' }, ref) => {
-  if (!content) {
-    return (
-      <div ref={ref} className={`flex items-center justify-center ${className}`}>
-        <p className="text-gray-500 dark:text-gray-400">No content to preview</p>
-      </div>
-    )
-  }
-
-  // Remove frontmatter from content for preview
+  // Strip frontmatter and rewrite wikilinks for preview. Computed BEFORE the
+  // empty-content early return below, so the hook count stays constant across
+  // renders (rules of hooks) — it short-circuits on empty content instead.
   const processedContent = useMemo(() => {
+    if (!content) return ''
     let text = content.replace(/^---\n[\s\S]*?\n---\n/, '')
 
     // Process wikilinks: convert [[link]] or [[link|alias]] to custom markdown
@@ -52,6 +47,14 @@ const Preview = forwardRef<HTMLDivElement, PreviewProps>(({ className = '', cont
 
     return text
   }, [content])
+
+  if (!content) {
+    return (
+      <div ref={ref} className={`flex items-center justify-center ${className}`}>
+        <p className="text-gray-500 dark:text-gray-400">No content to preview</p>
+      </div>
+    )
+  }
 
   return (
     <div ref={ref} className={`h-full overflow-auto ${className}`}>
