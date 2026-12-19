@@ -51,6 +51,10 @@ const LS_ORDER = 'session-order' // shared with all sidebars
 // MongoDB (it follows the user across browsers); only this bit of view
 // state is local, because a section being open is per-screen, not per-user.
 const LS_FOLDERS_COLLAPSED = 'session-folders-collapsed'
+// Whether the folder-filter chip strip is expanded. Collapsed by default: the
+// strip is a secondary filter and there can be dozens of folders, so a flat
+// always-on chip list would push the session list off-screen.
+const LS_FOLDER_STRIP = 'session-folder-strip-open'
 
 /**
  * A row in the sessions list. `missing` marks a row rebuilt from a
@@ -136,6 +140,10 @@ export function ClaudeSessionsPanel({
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => {
     try { return new Set(JSON.parse(localStorage.getItem(LS_FOLDERS_COLLAPSED) ?? '[]') as string[]) } catch { return new Set() }
   })
+  // The folder-filter chip strip starts collapsed (see LS_FOLDER_STRIP).
+  const [folderStripOpen, setFolderStripOpen] = useState<boolean>(() => {
+    return localStorage.getItem(LS_FOLDER_STRIP) === 'open'
+  })
   const [contentHitIds, setContentHitIds] = useState<Set<string>>(new Set())
   // Debounced content search — union its session ids into the visible set
   // so a query also surfaces sessions matched by transcript text, not just
@@ -185,6 +193,7 @@ export function ClaudeSessionsPanel({
   useEffect(() => {
     localStorage.setItem(LS_FOLDERS_COLLAPSED, JSON.stringify([...collapsedFolders]))
   }, [collapsedFolders])
+  useEffect(() => { localStorage.setItem(LS_FOLDER_STRIP, folderStripOpen ? 'open' : 'closed') }, [folderStripOpen])
 
   // Polled on the same tick as the sessions, not loaded once: the
   // membership now carries each session's LIVE state (the backend
@@ -1213,6 +1222,62 @@ export function ClaudeSessionsPanel({
     if (isMobile) onMobileClose?.()
   }
 
+  // Folder chips are ordered freshest-first: the folder holding the most
+  // recently active session comes first, so the folders you are working in
+  // sit at the front of the (bounded, collapsible) strip. Empty folders and
+  // ties fall back to name order so the layout is stable.
+  const folderRecency = (folderId: string): number => {
+    let max = 0
+    for (const s of folderContents(folderId)) {
+      const r = Math.max(ts(s.lastActivity), ts(s.createdAt))
+      if (r > max) max = r
+    }
+    return max
+  }
+  const sortedFolders = [...folders].sort((a, b) => {
+    const d = folderRecency(b.id) - folderRecency(a.id)
+    return d !== 0 ? d : a.name.localeCompare(b.name)
+  })
+
+  // One folder chip. Shared by the collapsed strip (which shows only the open
+  // folder) and the expanded strip, so both render identically.
+  const renderFolderChip = (folder: SessionFolder) => {
+    // Counted from the same list the rows come from, so a killed session is
+    // either in both or in neither.
+    const contents = folderContents(folder.id)
+    const count = contents.length
+    const tint = folderTintFor(contents)
+    return (
+      <button
+        key={folder.id}
+        onClick={() => {
+          const leaving = activeFolderId === folder.id
+          setActiveFolderId(leaving ? null : folder.id)
+          if (!leaving) setStatusFilter('all')
+        }}
+        onContextMenu={(e) => handleFolderContextMenu(e, folder)}
+        onDragOver={(e) => handleFolderDragOver(e, folder.id)}
+        onDragLeave={() => setDragOverFolderId((cur) => (cur === folder.id ? null : cur))}
+        onDrop={(e) => handleFolderDrop(e, folder.id)}
+        title={`${folder.name} — ${count} сессий. Клик: показать только её (ещё раз — назад ко всем). Перетащите сюда сессию, чтобы положить её в папку.`}
+        // The tint is a background, the selection is a border: layering them
+        // keeps "what is in here" and "is this the open one" readable at once.
+        style={dragOverFolderId === folder.id ? undefined : { background: tint }}
+        className={`flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
+          dragOverFolderId === folder.id
+            ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/50'
+            : activeFolderId === folder.id
+              ? 'text-purple-200 border-purple-400/60'
+              : 'text-slate-400 border-white/[0.06] hover:text-slate-200 hover:border-white/[0.12]'
+        }`}
+      >
+        <Folder className="w-2.5 h-2.5" />
+        {folder.name}
+        <span className="text-slate-700">{count}</span>
+      </button>
+    )
+  }
+
   return (
     <>
       {/* Resize handle (above the section) */}
@@ -1299,64 +1364,58 @@ export function ClaudeSessionsPanel({
                 </button>
               ))}
             </div>
-            {/* Folder chips. Clicking one drills into that folder; the
-                status buttons above stop applying while you are inside. */}
-            <div className="flex items-center gap-1 flex-wrap">
-              {folders.map((folder) => {
-                // Counted from the same list the rows come from, so a
-                // killed session is either in both or in neither.
-                const contents = folderContents(folder.id)
-                const count = contents.length
-                const tint = folderTintFor(contents)
-                return (
-                  <button
-                    key={folder.id}
-                    onClick={() => {
-                      const leaving = activeFolderId === folder.id
-                      setActiveFolderId(leaving ? null : folder.id)
-                      if (!leaving) setStatusFilter('all')
-                    }}
-                    onContextMenu={(e) => handleFolderContextMenu(e, folder)}
-                    onDragOver={(e) => handleFolderDragOver(e, folder.id)}
-                    onDragLeave={() => setDragOverFolderId((cur) => (cur === folder.id ? null : cur))}
-                    onDrop={(e) => handleFolderDrop(e, folder.id)}
-                    title={`${folder.name} — ${count} сессий. Клик: показать только её (ещё раз — назад ко всем). Перетащите сюда сессию, чтобы положить её в папку.`}
-                    // The tint is a background, the selection is a
-                    // border: layering them keeps "what is in here" and
-                    // "is this the open one" readable at the same time.
-                    style={dragOverFolderId === folder.id ? undefined : { background: tint }}
-                    className={`flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors ${
-                      dragOverFolderId === folder.id
-                        ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/50'
-                        : activeFolderId === folder.id
-                          ? 'text-purple-200 border-purple-400/60'
-                          : 'text-slate-400 border-white/[0.06] hover:text-slate-200 hover:border-white/[0.12]'
-                    }`}
-                  >
-                    <Folder className="w-2.5 h-2.5" />
-                    {folder.name}
-                    <span className="text-slate-700">{count}</span>
-                  </button>
-                )
-              })}
-              <button
-                onClick={() => createFolderWithSession(null)}
-                title="Новая папка"
-                className="text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-slate-600 border-white/[0.06] hover:text-purple-400 hover:border-purple-500/30"
-              >
-                +
-              </button>
-              {/* Inside a folder the common next action is "start
-                  something here", so it gets its own button rather than
-                  hiding under a right-click. */}
-              {activeFolder && (
+            {/* Folder filter. Collapsed by default: it is a secondary filter
+                and there can be dozens of folders, so a flat always-on chip
+                list would push the session list off-screen. The toggle shows
+                the folder count; while collapsed the open folder (and its
+                "+ сессия" action) stay in view so the active filter is never
+                hidden. Freshest folders first; the expanded strip is
+                height-bounded and scrolls. */}
+            <div className="space-y-1">
+              <div className="flex items-center gap-1 flex-wrap">
                 <button
-                  onClick={() => createSessionInFolder(activeFolder)}
-                  title={`Новая сессия в папке «${activeFolder.name}»`}
-                  className="text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-cyan-500/70 border-cyan-500/20 hover:text-cyan-300 hover:border-cyan-500/40"
+                  onClick={() => setFolderStripOpen((v) => !v)}
+                  title={folderStripOpen ? 'Свернуть папки' : 'Показать папки'}
+                  className="flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-slate-400 border-white/[0.06] hover:text-slate-200 hover:border-white/[0.12]"
                 >
-                  + сессия
+                  <ChevronDown className={`w-2.5 h-2.5 transition-transform ${folderStripOpen ? '' : '-rotate-90'}`} />
+                  папки
+                  <span className="text-slate-700">{folders.length}</span>
                 </button>
+                {!folderStripOpen && activeFolder && renderFolderChip(activeFolder)}
+                {!folderStripOpen && activeFolder && (
+                  <button
+                    onClick={() => createSessionInFolder(activeFolder)}
+                    title={`Новая сессия в папке «${activeFolder.name}»`}
+                    className="text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-cyan-500/70 border-cyan-500/20 hover:text-cyan-300 hover:border-cyan-500/40"
+                  >
+                    + сессия
+                  </button>
+                )}
+              </div>
+              {folderStripOpen && (
+                <div className="flex items-center gap-1 flex-wrap max-h-20 overflow-y-auto pr-1">
+                  {sortedFolders.map((folder) => renderFolderChip(folder))}
+                  <button
+                    onClick={() => createFolderWithSession(null)}
+                    title="Новая папка"
+                    className="text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-slate-600 border-white/[0.06] hover:text-purple-400 hover:border-purple-500/30"
+                  >
+                    +
+                  </button>
+                  {/* Inside a folder the common next action is "start
+                      something here", so it gets its own button rather than
+                      hiding under a right-click. */}
+                  {activeFolder && (
+                    <button
+                      onClick={() => createSessionInFolder(activeFolder)}
+                      title={`Новая сессия в папке «${activeFolder.name}»`}
+                      className="text-[10px] font-mono px-2 py-0.5 rounded border transition-colors text-cyan-500/70 border-cyan-500/20 hover:text-cyan-300 hover:border-cyan-500/40"
+                    >
+                      + сессия
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>
