@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { X, Trash2, FileText, Folder, Plus, Calendar, Send, Edit2, Check, Terminal, Link2, BookOpen, ChevronRight, Pencil, User, ChevronDown, RefreshCw, Play } from 'lucide-react'
 import type { Task, TaskStatus, TaskPriority, KanbanColumn } from '../../types/task'
+import type { FolderNode } from '../../types/folder'
 import { TASK_STATUSES, PRIORITY_CONFIG } from '../../types/task'
 import { tasksAPI } from '../../api/tasks'
 import { useNotes } from '../../contexts/NotesContext'
@@ -89,7 +90,7 @@ export function ScheduleSection({ task, update, runningNow, setRunningNow }: Sch
 
   const applyCron = () => {
     const expr = buildCron(cronTime, dayMode, customDays)
-    update({ setCronExpr: expr } as any)
+    update({ setCronExpr: expr })
   }
 
   const setIntervalPreset = (minutes: number) => {
@@ -98,9 +99,9 @@ export function ScheduleSection({ task, update, runningNow, setRunningNow }: Sch
 
   const toggleEnabled = () => {
     if (enabled) {
-      update({ recurring: { enabled: false, intervalMinutes: rec?.intervalMinutes ?? 1440, cronExpr: rec?.cronExpr } as any })
+      update({ recurring: { enabled: false, intervalMinutes: rec?.intervalMinutes ?? 1440, cronExpr: rec?.cronExpr } })
     } else if (mode === 'cron' && rec?.cronExpr) {
-      update({ setCronExpr: rec.cronExpr } as any)
+      update({ setCronExpr: rec.cronExpr })
     } else {
       update({ recurring: { enabled: true, intervalMinutes: rec?.intervalMinutes ?? 1440 } })
     }
@@ -526,7 +527,7 @@ export function TaskDetail({ task, allTasks, columns, onClose, onUpdated, onDele
   }
 
   const allFolders: string[] = []
-  const collectFolders = (node: any) => { if (node.path) allFolders.push(node.path); node.children?.forEach(collectFolders) }
+  const collectFolders = (node: FolderNode) => { if (node.path) allFolders.push(node.path); node.children?.forEach(collectFolders) }
   if (folderTree) collectFolders(folderTree)
 
   const filteredNotes = noteQuery

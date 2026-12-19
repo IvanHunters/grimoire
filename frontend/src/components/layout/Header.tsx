@@ -10,9 +10,10 @@ import SessionsModal from '../sessions/SessionsModal'
 import TranscriptViewer from '../sessions/TranscriptViewer'
 import ResumeChatModal from '../sessions/ResumeChatModal'
 import { exportToPDF, exportToWord, exportAllNotesToZip, exportToHTML } from '../../utils/export'
+import type { Note } from '../../types/note'
 
 interface HeaderProps {
-  onNoteSelect?: (note: any) => void
+  onNoteSelect?: (note: Note) => void
   previewRef?: React.RefObject<HTMLDivElement | null>
   onToggleMobileSidebar?: () => void
   onCloseMobileSidebar?: () => void

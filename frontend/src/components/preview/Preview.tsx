@@ -1,4 +1,4 @@
-import { forwardRef, useMemo } from 'react'
+import { forwardRef, useMemo, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
@@ -158,7 +158,7 @@ const Preview = forwardRef<HTMLDivElement, PreviewProps>(({ className = '', cont
             // Pre renderer - handle mermaid diagrams and code blocks
             pre: ({ node, children, ...props }) => {
               // Check if this is a mermaid code block
-              const codeElement = children as any
+              const codeElement = children as { props?: { className?: string; children?: ReactNode } }
               const className = codeElement?.props?.className || ''
               const match = /language-(\w+)/.exec(className)
               const language = match ? match[1] : ''
@@ -166,10 +166,11 @@ const Preview = forwardRef<HTMLDivElement, PreviewProps>(({ className = '', cont
               // Mermaid diagram - render as div, not pre
               if (language === 'mermaid') {
                 // Extract text from React children recursively
-                const extractText = (child: any): string => {
+                const extractText = (child: ReactNode): string => {
                   if (typeof child === 'string') return child
                   if (Array.isArray(child)) return child.map(extractText).join('')
-                  if (child?.props?.children) return extractText(child.props.children)
+                  const el = child as { props?: { children?: ReactNode } }
+                  if (el?.props?.children) return extractText(el.props.children)
                   return ''
                 }
 

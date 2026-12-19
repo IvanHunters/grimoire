@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { ChevronLeft, ChevronRight, Folder, FileText, ChevronDown, Sparkles, Plus } from 'lucide-react'
 import { useNotes } from '../../contexts/NotesContext'
 import type { FolderNode } from '../../types/folder'
+import type { Note } from '../../types/note'
 import ContextMenu, { type ContextMenuItem } from '../common/ContextMenu'
 import NewNoteModal from '../modals/NewNoteModal'
 import NewFolderModal from '../modals/NewFolderModal'
@@ -18,7 +19,7 @@ interface SidebarProps {
   width?: number
   collapsed?: boolean
   onToggleCollapse?: (collapsed: boolean) => void
-  onNoteSelect?: (note: any) => void
+  onNoteSelect?: (note: Note) => void
   onOpenChatWithNote?: (noteId: string) => void
   /**
    * Called when the user clicks a non-note session in the sidebar
@@ -37,7 +38,7 @@ interface SidebarProps {
 }
 
 // Count all notes in folder and subfolders recursively
-function countNotesInFolder(folder: FolderNode, notes: any[]): number {
+function countNotesInFolder(folder: FolderNode, notes: Note[]): number {
   // Count notes in current folder
   const currentFolderNotes = notes.filter((note) => note.folder === folder.path).length
 
@@ -53,22 +54,22 @@ function countNotesInFolder(folder: FolderNode, notes: any[]): number {
 interface FolderTreeNodeProps {
   folder: FolderNode
   level: number
-  notes: any[]
-  currentNote: any
+  notes: Note[]
+  currentNote: Note | null
   collapsedFolders: Set<string>
   dragOverFolder: string | null
   skillStates?: Map<string, SkillSummary>
   onNewSkill?: () => void
   onToggleFolder: (path: string) => void
-  onNoteClick: (note: any) => void
+  onNoteClick: (note: Note) => void
   onFolderContextMenu: (e: React.MouseEvent, path: string) => void
-  onNoteContextMenu: (e: React.MouseEvent, note: any) => void
+  onNoteContextMenu: (e: React.MouseEvent, note: Note) => void
   onFolderDragStart: (e: React.DragEvent, folder: FolderNode) => void
   onFolderDragEnd: (e: React.DragEvent) => void
   onFolderDragOver: (e: React.DragEvent, path: string) => void
   onFolderDragLeave: (e: React.DragEvent) => void
   onFolderDrop: (e: React.DragEvent, path: string) => void
-  onNoteDragStart: (e: React.DragEvent, note: any) => void
+  onNoteDragStart: (e: React.DragEvent, note: Note) => void
   onNoteDragEnd: (e: React.DragEvent) => void
 }
 

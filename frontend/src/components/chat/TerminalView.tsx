@@ -59,9 +59,9 @@ export function TerminalView({ sessionId, onData }: TerminalViewProps) {
 
   // Expose write method via ref
   useEffect(() => {
-    if (xtermRef.current) {
+    if (xtermRef.current && terminalRef.current) {
       // Store reference for parent to call
-      ;(terminalRef.current as any).write = (data: string) => {
+      ;(terminalRef.current as HTMLDivElement & { write?: (data: string) => void }).write = (data: string) => {
         xtermRef.current?.write(data)
       }
     }

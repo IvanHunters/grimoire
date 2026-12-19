@@ -1,3 +1,6 @@
+import type { Note } from './note'
+import type { Folder } from './folder'
+
 export type MessageRole = 'user' | 'assistant' | 'system'
 
 export interface Message {
@@ -71,8 +74,8 @@ export interface WSMessage {
   error?: string
   messages?: Message[]
   // Real-time event fields
-  note?: any // Note from backend
-  folder?: any // Folder from backend
+  note?: Note // Note from backend
+  folder?: Folder // Folder from backend
   noteId?: string
   path?: string
 }

@@ -44,8 +44,9 @@ function NewSkillModal({ visible, onClose, onCreated }: NewSkillModalProps) {
       await skillsAPI.create({ name, description, content, frontmatter })
       onCreated()
       onClose()
-    } catch (err: any) {
-      setError(err?.response?.data?.error || err?.message || 'Failed to create skill')
+    } catch (err) {
+      const detail = err as { response?: { data?: { error?: string } }; message?: string }
+      setError(detail?.response?.data?.error || detail?.message || 'Failed to create skill')
     } finally {
       setSubmitting(false)
     }
