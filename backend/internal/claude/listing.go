@@ -507,7 +507,10 @@ func listSessionsByCwd(cwd string, overlay NameOverlay, managedLive map[string]b
 // daemon socket isn't reachable.
 func listLiveByCwd(cwd string) ([]daemon.Record, error) {
 	client := &daemon.Client{}
-	jobs, err := client.ListSessions()
+	// Cached: the sidebar polls by-project every couple of seconds, so the live
+	// snapshot may be up to one TTL stale, which is fine for a listing. The
+	// daemon's list op is the slow part here, not the transcript scan.
+	jobs, err := client.ListSessionsCached()
 	if err != nil {
 		return nil, err
 	}
