@@ -14,14 +14,15 @@ const PDF_MARGIN_LEFT = 15
 const PDF_MARGIN_RIGHT = 15
 const PDF_CONTENT_WIDTH = PDF_PAGE_WIDTH - PDF_MARGIN_LEFT - PDF_MARGIN_RIGHT
 const PDF_CONTENT_HEIGHT = PDF_PAGE_HEIGHT - PDF_MARGIN_TOP - PDF_MARGIN_BOTTOM
-// Render pixel ratio for html-to-image. Fixed at 1 so the raster
-// canvas dimensions equal the container DOM dimensions exactly —
-// no clamping, no silent non-uniform downscale. Slice break-points
-// projected from DOM y (× 1 = same value) land at the exact raster
-// row, eliminating the mid-line/mid-heading bleed that appeared with
-// pixelRatio=2 when total content > 8192 DOM px triggered the
-// 16384-canvas cap. Trade-off: images at ~96dpi instead of ~192dpi;
-// still perfectly readable on paper and screen, and PDFs shrink ~50%.
+// Render pixel ratio for html-to-image. Set to 2 so raster images are
+// about 192dpi (sharp on paper and on Retina). When container.scrollHeight
+// times 2 exceeds Chrome's 16384px canvas cap the browser silently
+// downscales to an effectiveScale below 2; renderPortraitSegment detects
+// that and projects slice break-points through the real effectiveScale
+// (not this nominal value), so breaks still land on the exact raster row
+// and the old mid-line/mid-heading bleed does not return. Cost: larger
+// PDFs than scale 1, which is the knob to lower if file size matters more
+// than image sharpness.
 const PDF_RENDER_SCALE = 2
 // Container width matches content area proportionally
 const PDF_CONTAINER_WIDTH = Math.round(PDF_CONTENT_WIDTH * (96 / 25.4)) // mm to px at 96dpi
@@ -640,10 +641,19 @@ async function renderLandscapePage(pdf: jsPDF, diagram: HTMLElement): Promise<vo
   }
 }
 
-function addFooters(pdf: jsPDF, note: Note, totalPages: number): void {
+export function addFooters(pdf: jsPDF, note: Note, totalPages: number): void {
   const exportDate = new Date().toLocaleDateString()
   pdf.setFontSize(8)
   pdf.setTextColor(160, 160, 160)
+  // Switch to the embedded Unicode font before writing the footer: note.path
+  // may contain cyrillic, and jsPDF's default helvetica is WinAnsi-only and
+  // would print garbage glyphs (and mis-measure getTextWidth for the ellipsis
+  // budget below). Mirror the invisible-text-layer guard: if font registration
+  // failed at export-open time the list won't contain it, so fall back silently.
+  const fontList = pdf.getFontList() as Record<string, unknown>
+  if (Object.prototype.hasOwnProperty.call(fontList, UNICODE_FONT_ID)) {
+    try { pdf.setFont(UNICODE_FONT_ID, 'normal') } catch { /* noop */ }
+  }
   for (let i = 1; i <= totalPages; i++) {
     pdf.setPage(i)
     const pageW = pdf.getPageWidth()
@@ -794,11 +804,6 @@ interface TextSpan {
    *  rect width would push charSpace above the pdftotext split
    *  threshold and fragment the word into per-letter tokens. */
   noStretch?: boolean
-  /** Force wide charSpace to match the DOM's monospace layout — set
-   *  for code-block lines where DejaVuSans is ~⅓ the width of the
-   *  monospace font and clicks past the natural glyph run miss the
-   *  invisible line entirely. */
-  monospaceStretch?: boolean
 }
 
 // Tags whose text content should NOT be paired with their own invisible
@@ -830,17 +835,9 @@ const TEXT_LEAVES: ReadonlySet<string> = new Set([
  * it, so selection rectangles hit the correct word regardless of the
  * font-metrics mismatch between the DOM font and the embedded Unicode
  * font used by jsPDF.
- *
- * `lineHeightHint` overrides the per-word rect.height with the ambient
- * paragraph line-height. Without it, inline `<code>` chip characters
- * report a smaller height than the surrounding prose, jsPDF picks a
- * smaller font, and the invisible-text baseline drifts up ~0.5pt —
- * enough for viewers doing line-grouped selection to treat the chip as
- * a separate row and skip it during a drag-select across the line.
  */
 function splitTextNodeByWords(
   textNode: Text,
-  lineHeightHint?: number,
 ): Array<{ text: string; rect: DOMRect }> {
   const text = textNode.data
   const N = text.length
@@ -853,10 +850,6 @@ function splitTextNodeByWords(
   // highlight as text-object bboxes; without spaces there's a visible
   // hairline gap between every word).
   const wordRe = /\S+|\s+/g
-  const applyHint = (r: DOMRect): DOMRect => {
-    if (!lineHeightHint || lineHeightHint <= r.height) return r
-    return new DOMRect(r.x, r.y, r.width, lineHeightHint)
-  }
   let m: RegExpExecArray | null
   while ((m = wordRe.exec(text)) !== null) {
     const start = m.index
@@ -868,7 +861,7 @@ function splitTextNodeByWords(
     )
     if (rects.length === 0) continue
     if (rects.length === 1) {
-      results.push({ text: m[0], rect: applyHint(rects[0] as DOMRect) })
+      results.push({ text: m[0], rect: rects[0] as DOMRect })
       continue
     }
     const totalW = rects.reduce((s, r) => s + r.width, 0)
@@ -880,7 +873,7 @@ function splitTextNodeByWords(
         : Math.max(1, Math.round(m[0].length * share))
       results.push({
         text: m[0].slice(charCursor, charCursor + chars),
-        rect: applyHint(rects[i] as DOMRect),
+        rect: rects[i] as DOMRect,
       })
       charCursor += chars
     }
@@ -901,7 +894,7 @@ function collectTextSpans(preview: HTMLElement, container: HTMLElement, scale: n
   const containerLeft = container.getBoundingClientRect().left
   const spans: TextSpan[] = []
 
-  const emit = (text: string, rect: DOMRect, opts: { noStretch?: boolean; monospaceStretch?: boolean } = {}) => {
+  const emit = (text: string, rect: DOMRect, opts: { noStretch?: boolean } = {}) => {
     if (!text || rect.width <= 0 || rect.height <= 0) return
     spans.push({
       text,
@@ -910,7 +903,6 @@ function collectTextSpans(preview: HTMLElement, container: HTMLElement, scale: n
       widthCanvas: rect.width * scale,
       heightCanvas: rect.height * scale,
       noStretch: opts.noStretch,
-      monospaceStretch: opts.monospaceStretch,
     })
   }
 
